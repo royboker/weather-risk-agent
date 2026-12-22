@@ -1,0 +1,24 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "weather-risk-agent",
+  "main": "src/main.py",
+  "compatibility_date": "2026-11-30",
+  "compatibility_flags": ["python_workers"],
+  "observability": { "enabled": true },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "weather-risk-db",
+      "database_id": "8ee4ffb9-8fe8-40ae-9cbe-8ace46ecadac",
+      "migrations_dir": "db/migrations"
+    }
+  ],
+  "assets": {
+    "directory": "./public/",
+    "binding": "ASSETS",
+    "run_worker_first": true
+  },
+  "vars": {
+    "GEMINI_MODEL": "gemini-3.8-flash"
+  }
+}

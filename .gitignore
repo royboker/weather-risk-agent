@@ -1,0 +1,27 @@
+# secrets
+.env
+.dev.vars
+*.secret
+
+# python
+.venv/
+__pycache__/
+*.pyc
+python_modules/
+.pytest_cache/
+
+# cloudflare
+.wrangler/
+node_modules/
+
+# data and build output
+data/raw/
+*.sqlite
+*.sqlite3
+public/assets/
+web/dist/
+.DS_Store
+
+# assignment brief and private kickoff notes: kept locally, never committed
+ASSIGNMENT.pdf
+KICKOFF.md
