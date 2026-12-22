@@ -21,10 +21,11 @@ The agent answers analysts' questions about weather exposure at the 30 hubs, at 
    - A bad argument goes back to Gemini as a tool error, so it can fix the call.
    - A valid call runs deterministic code (the Stage 1-2 services) and returns compact results plus numbered **facts**.
    - The model turn is sent back verbatim, because it carries Gemini 3's thought signatures.
-3. **Guard.**
-   - At most 6 tool rounds.
-   - If Gemini repeats an identical call, or the round limit is reached, the loop moves straight to the final phase.
-4. **Final phase.** One request with `responseJsonSchema = AgentAnswer` and no tools. Stage 0 showed this split is reliable: 5/5, where tools and schema together managed 1/5.
+3. **Straight to the final answer.** After the first tool round, the next request is the final one: `responseJsonSchema = AgentAnswer`, no tools, with the tool results and the instruction in the same user turn. Stage 0 showed that a final request without tools is reliable (5/5, against 1/5 for tools and schema together). A simple question takes 2 Gemini calls.
+4. **More data only when asked for.** `AgentAnswer` starts with `needs_more_data` and `missing`. If the final answer sets it, the loop offers the tools again ("call the tools for what is missing: ..."), then asks for the final answer again.
+   - At most 3 tool rounds per question.
+   - A repeated identical call closes the tools.
+   - The last final request says no more tools are available. If it still wants data, the answer is shown with high uncertainty and says what was missing.
 5. **Code checks the answer.**
    - It validates the JSON with Pydantic.
    - It resolves the cited fact ids into numbers, sources and periods.
@@ -172,6 +173,12 @@ class Fact(BaseModel):
 - Anything else goes in `grounding.unmatched_numbers` and triggers the one repair request.
 - The estimate summary must say "our estimate". If it doesn't, code adds the label.
 - Removed terms ("disruption days", hit chance) trigger the repair request.
+
+### What the number check does not prove
+- It proves that every number in the text exists among this turn's facts (or is a year, a number from the question, or one of our settings).
+- It does **not** prove that a number belongs to the right city, hazard or period. "Miami 9.09" would pass if Houston's 9.09 is a fact in the same turn. It also accepts any rounded form of a fact, matches integers within ±0.5, and does not check ordinals ("3rd") or number words.
+- That is why the UI shows the facts table next to the text. Every row of the table (label, value, unit, source, period) comes from code, not from Gemini, so the analyst can check each figure the text uses.
+- The unit check is narrower: it ties each "event-days" to the nearest hazard in the same clause and sends anything other than ice storm or inland flood back for repair.
 
 ## 4. Answer schema
 
@@ -409,3 +416,37 @@ These become eval cases in Stage 6.
 **Ambiguous places**
 - An assumption line is always added when the model gave no state.
 - Uncertainty is raised only when another place with the same name has at least a quarter of the chosen place's population.
+
+
+## 11. Speed and clarity pass (22 Dec)
+
+**What changed**
+- **Straight to the final answer** after the first tool round. Before, a second tool round only produced "DONE" and took 1.3–22 s. A simple question now takes 2 Gemini calls instead of 3. `needs_more_data` brings the tools back only when the answer asks for them.
+- **Thinking caps on every call:** 512 tokens for tool choice, 1,024 for the final answer, 256 for "more data" rounds. At the default level, tool choice used 677–1,415 thought tokens and took 6–21 s; now it takes 1.4–10 s.
+- **Timeouts:** 15 s for tool calls and 45 s for final calls, then one retry at once. One tool call stalled for 52 s. `asyncio.wait_for` was checked on the deployed Worker: a 0.05 s limit cut a real Gemini fetch at 49 ms.
+- **Shorter text:** headline 1 sentence, data summary 2–3, estimate summary 1–2. The rest is in the facts table. The eval runner checks the sentence counts.
+- **Units:** fact labels name their own unit ("hail events per year", "inland flood event-days per year"). A code check sends "event-days" on any hazard other than ice storm or inland flood back for repair. It caught "hail (8.92 event-days/year)" in stored answers. It understands "event-days of inland flood" (pointing forward), after one false positive seen live.
+- **Repair reasons** are now kept in `grounding.repair_reasons`. Two repairs seen in the evals were false alarms and are fixed: the unit check above, and "rank 3 of 31", where the 31 comes from the fact's own unit.
+
+**Eval times** (`evals/results/*.json`; same 11 cases, all passing in every run)
+
+| Question | Before | After, run 1 | After, run 2 |
+|---|---|---|---|
+| denver_snowfall_days | 18.7 s (3 calls) | 9.1 s (2 calls) | 10.4 s (2 calls) |
+| miami_vs_houston_hurricane_flood | 19.9 s (3 calls) | 11.2 s (2 calls) | 38.2 s (3 calls) |
+| dallas_why_high | 38.8 s (3 calls) | 12.1 s (2 calls) | 25.9 s (2 calls) |
+| midwest_winter | 14.5 s (3 calls) | 13.8 s (2 calls) | 36.9 s (2 calls) |
+| tornado_east_vs_texas | 28.6 s (3 calls) | 11.1 s (2 calls) | 17.6 s (2 calls) |
+| investment_shortlist | 27.5 s (3 calls) | 15.0 s (2 calls) | 14.9 s (2 calls) |
+| follow_up_resolves_from_session | 35.3 s (3 calls) | 9.4 s (2 calls) | 18.1 s (2 calls) |
+| non_hub_city | 12.3 s (3 calls) | 33.9 s (4 calls) | 11.2 s (2 calls) |
+| ambiguous_city_name | 19.6 s (4 calls) | 29.8 s (3 calls) | 59.3 s (3 calls) |
+| snow_by_state_not_available | 14.6 s (3 calls) | 22.3 s (2 calls) | 25.3 s (2 calls) |
+| forecast_out_of_scope | 23.8 s (2 calls) | 7.5 s (2 calls) | 16.6 s (2 calls) |
+| **All 11** | 19.9 s median, 33 calls, data summary 4 sentences / 626 characters (median) | 12.1 s median, 25 calls, data summary 3 sentences / 400 characters (median) | 18.1 s median, 24 calls, data summary 3 sentences / 439 characters (median) |
+
+**Reading the numbers**
+- The deterministic gains are the call count (33 to 24–25 for the 11 questions) and the tool-choice time.
+- The rest is Gemini's response time. It changes a lot over the day: the final call took 3–18 s in run 1 and 5–29 s in run 2 (Gemini was slower then). It barely depends on output length: 152 output tokens once took 13.7 s, 1,211 took 9.2 s.
+- Our own code (D1 and tools) takes about 1 s per question.
+- So about 10 s is reached when Gemini is fast (Denver 9.1–10.4 s) but is not guaranteed. The UI needs a real loading state.

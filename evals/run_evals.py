@@ -10,12 +10,17 @@ import argparse
 import json
 import os
 import pathlib
+import re
 import sys
 import time
 import urllib.error
 import urllib.request
 
 HERE = pathlib.Path(__file__).parent
+sys.path.insert(0, str(HERE.parent / "src"))
+from app.agent.grounding import unit_problems  # noqa: E402  (the same check the agent runs)
+
+MAX_DATA_SENTENCES, MAX_ESTIMATE_SENTENCES = 3, 2
 DEFAULT_BASE = "https://weather-risk-agent.royboker15.workers.dev"
 
 
@@ -47,6 +52,17 @@ def ask(base: str, token: str | None, message: str, session_id: str | None) -> t
         except ValueError:
             data = {}
         return e.code, data, time.time() - t0
+
+
+ABBREV = re.compile(r"\b(St|Ft|Mt|vs|approx|e\.g|i\.e|U\.S|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\.")
+
+
+def sentences(text: str | None) -> int:
+    """Sentence count; decimals and common abbreviations (St. Louis, U.S.) don't split."""
+    if not text or not text.strip():
+        return 0
+    t = ABBREV.sub(lambda m: m.group(0).replace(".", ""), text.strip())
+    return len([x for x in re.split(r"(?<=[.!?])\s+(?=[A-Z0-9\"'(])", t) if x.strip()])
 
 
 def find_fact(facts: list[dict], spec: dict) -> dict | None:
@@ -96,6 +112,16 @@ def check_case(case: dict, status: int, resp: dict) -> list[tuple[str, bool, str
     if "uncertainty_reason_contains" in e:
         add(f"uncertainty mentions '{e['uncertainty_reason_contains']}'",
             any(e["uncertainty_reason_contains"] in x for x in a["uncertainty"]["reasons"]))
+    data_s = sentences(a["data"]["summary"])
+    add(f"data summary <= {MAX_DATA_SENTENCES} sentences", data_s <= MAX_DATA_SENTENCES,
+        f"{data_s} sentences")
+    if a.get("estimate"):
+        est_s = sentences(a["estimate"]["summary"])
+        add(f"estimate summary <= {MAX_ESTIMATE_SENTENCES} sentences",
+            est_s <= MAX_ESTIMATE_SENTENCES, f"{est_s} sentences")
+    text = " ".join([a["headline"], a["data"]["summary"], (a.get("estimate") or {}).get("summary") or ""])
+    wrong = unit_problems(text)
+    add("units (event-days only for ice storm, inland flood)", not wrong, "; ".join(wrong))
     if "headline_or_summary_contains_any" in e:
         text = (a["headline"] + " " + a["data"]["summary"]).lower()
         add("says snow is per city", any(w in text for w in e["headline_or_summary_contains_any"]))
@@ -107,6 +133,7 @@ def main() -> int:
     ap.add_argument("--base", default=os.environ.get("AGENT_BASE_URL", DEFAULT_BASE))
     ap.add_argument("--only", default="")
     ap.add_argument("--dev-vars", default=".dev.vars")
+    ap.add_argument("--label", default="", help="results file name (default latest or partial)")
     args = ap.parse_args()
     token = admin_token(args.dev_vars)
     if not token:
@@ -127,7 +154,14 @@ def main() -> int:
         ok = all(c[1] for c in checks)
         total_ok += ok
         calls = resp.get("timings_ms", {}).get("model_calls")
-        print(f"{'PASS' if ok else 'FAIL'}  {case['id']}  ({secs:.1f}s, {calls} model calls)")
+        ans = resp.get("answer") or {}
+        lengths = {"data_sentences": sentences((ans.get("data") or {}).get("summary")),
+                   "estimate_sentences": sentences((ans.get("estimate") or {}).get("summary")),
+                   "data_chars": len((ans.get("data") or {}).get("summary") or ""),
+                   "estimate_chars": len((ans.get("estimate") or {}).get("summary") or "")}
+        print(f"{'PASS' if ok else 'FAIL'}  {case['id']}  ({secs:.1f}s, {calls} model calls, "
+              f"data {lengths['data_sentences']} sentences / estimate "
+              f"{lengths['estimate_sentences']})")
         for name, passed, detail in checks:
             if not passed:
                 print(f"      x {name}  {detail}")
@@ -135,11 +169,16 @@ def main() -> int:
                         "checks": [{"name": n, "ok": p, "detail": d} for n, p, d in checks],
                         "headline": (resp.get("answer") or {}).get("headline"),
                         "tools": [t["name"] for t in resp.get("tools", [])],
-                        "model_calls": calls})
+                        "model_calls": calls, **lengths,
+                        "calls_detail": resp.get("model_calls", []),
+                        "grounding": resp.get("grounding"),
+                        "data_summary": (ans.get("data") or {}).get("summary"),
+                        "estimate_summary": (ans.get("estimate") or {}).get("summary")})
     print(f"\n{total_ok}/{len(cases)} cases pass")
     out = HERE / "results"
     out.mkdir(exist_ok=True)
-    (out / ("partial.json" if args.only else "latest.json")).write_text(json.dumps({"base": args.base, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    name = args.label or ("partial" if args.only else "latest")
+    (out / f"{name}.json").write_text(json.dumps({"base": args.base, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                                                  "passed": total_ok, "total": len(cases),
                                                  "results": results}, indent=1))
     return 0 if total_ok == len(cases) else 1

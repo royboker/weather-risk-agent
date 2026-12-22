@@ -1,0 +1,1056 @@
+{
+ "base": "https://weather-risk-agent.royboker15.workers.dev",
+ "at": "2026-12-22T14:17:00Z",
+ "passed": 11,
+ "total": 11,
+ "results": [
+  {
+   "id": "denver_snowfall_days",
+   "ok": true,
+   "seconds": 10.4,
+   "status": 200,
+   "checks": [
+    {
+     "name": "http 200",
+     "ok": true,
+     "detail": "200"
+    },
+    {
+     "name": "grounded, no fallback",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "tools used",
+     "ok": true,
+     "detail": "used ['weather_stat']"
+    },
+    {
+     "name": "answer type",
+     "ok": true,
+     "detail": "weather_stat"
+    },
+    {
+     "name": "no estimate block",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "data fact 'days with snowfall (any' = 26",
+     "ok": true,
+     "detail": "got 26.0"
+    },
+    {
+     "name": "data fact 'days with a report' = 364",
+     "ok": true,
+     "detail": "got 364.0"
+    },
+    {
+     "name": "data fact 'as a share of days with a report' = 7.1",
+     "ok": true,
+     "detail": "got 7.1"
+    },
+    {
+     "name": "data summary <= 3 sentences",
+     "ok": true,
+     "detail": "3 sentences"
+    },
+    {
+     "name": "units (event-days only for ice storm, inland flood)",
+     "ok": true,
+     "detail": ""
+    }
+   ],
+   "headline": "In 2025, Denver had snowfall on 7.1% of days with a report.",
+   "tools": [
+    "weather_stat"
+   ],
+   "model_calls": 2,
+   "data_sentences": 3,
+   "estimate_sentences": 0,
+   "data_chars": 310,
+   "estimate_chars": 0,
+   "calls_detail": [
+    {
+     "kind": "tools",
+     "thinking_budget": 512,
+     "ms": 1436,
+     "status": 200,
+     "prompt_tokens": 3670,
+     "thought_tokens": null,
+     "output_tokens": 35
+    },
+    {
+     "kind": "final",
+     "thinking_budget": 1024,
+     "ms": 8011,
+     "status": 200,
+     "prompt_tokens": 1844,
+     "thought_tokens": null,
+     "output_tokens": 379
+    }
+   ],
+   "grounding": {
+    "ok": true,
+    "unmatched_numbers": [],
+    "dropped_fact_ids": [],
+    "moved": [],
+    "problems": [],
+    "repaired": false,
+    "repair_reasons": [],
+    "fallback": false
+   },
+   "data_summary": "According to NOAA GHCN-Daily records from station DENVER INTL AP (USW00003017), Denver recorded 26 days with snowfall (any snowfall above 0) out of 364 days with a report in 2025 (2025-01-01 to 2025-12-31). This corresponds to 7.1% of reporting days. Data was missing for 1 day out of the 365 days in the year.",
+   "estimate_summary": null
+  },
+  {
+   "id": "miami_vs_houston_hurricane_flood",
+   "ok": true,
+   "seconds": 38.2,
+   "status": 200,
+   "checks": [
+    {
+     "name": "http 200",
+     "ok": true,
+     "detail": "200"
+    },
+    {
+     "name": "grounded, no fallback",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "tools used",
+     "ok": true,
+     "detail": "used ['compare_places']"
+    },
+    {
+     "name": "answer type",
+     "ok": true,
+     "detail": "comparison"
+    },
+    {
+     "name": "estimate block",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "data fact 'Houston, TX: hazard events per year (hurricane, flood)' = 9.09",
+     "ok": true,
+     "detail": "got 9.09"
+    },
+    {
+     "name": "data fact 'Miami, FL: hazard events per year (hurricane, flood)' = 6.55",
+     "ok": true,
+     "detail": "got 6.55"
+    },
+    {
+     "name": "data fact 'Miami, FL: hurricane' = 0.305",
+     "ok": true,
+     "detail": "got 0.305"
+    },
+    {
+     "name": "data summary <= 3 sentences",
+     "ok": true,
+     "detail": "3 sentences"
+    },
+    {
+     "name": "estimate summary <= 2 sentences",
+     "ok": true,
+     "detail": "2 sentences"
+    },
+    {
+     "name": "units (event-days only for ice storm, inland flood)",
+     "ok": true,
+     "detail": ""
+    }
+   ],
+   "headline": "Houston faces more combined hurricane and flood events each year than Miami, driven by higher inland and coastal flood activity, though Miami experiences more frequent hurricanes.",
+   "tools": [
+    "compare_places"
+   ],
+   "model_calls": 3,
+   "data_sentences": 3,
+   "estimate_sentences": 2,
+   "data_chars": 598,
+   "estimate_chars": 446,
+   "calls_detail": [
+    {
+     "kind": "tools",
+     "thinking_budget": 512,
+     "ms": 15000,
+     "status": "timeout"
+    },
+    {
+     "kind": "tools",
+     "thinking_budget": 512,
+     "ms": 3387,
+     "status": 200,
+     "prompt_tokens": 3671,
+     "thought_tokens": null,
+     "output_tokens": 37
+    },
+    {
+     "kind": "final",
+     "thinking_budget": 1024,
+     "ms": 18763,
+     "status": 200,
+     "prompt_tokens": 4006,
+     "thought_tokens": null,
+     "output_tokens": 894
+    }
+   ],
+   "grounding": {
+    "ok": true,
+    "unmatched_numbers": [],
+    "dropped_fact_ids": [],
+    "moved": [],
+    "problems": [],
+    "repaired": false,
+    "repair_reasons": [],
+    "fallback": false
+   },
+   "data_summary": "According to the FEMA National Risk Index (Dec 2025), Houston (Harris County, TX) records 9.09 hurricane and flood events per year compared to 6.55 events per year in Miami (Miami-Dade County, FL), a difference of 2.54 events/yr (1.39 times Miami's rate). Houston experiences 5.14 inland flood event-days/yr (over a 28-year FEMA record) and 3.76 coastal flood events/yr, compared to Miami's 4 inland flood event-days/yr and 2.25 coastal flood events/yr. However, Miami has higher hurricane frequency, recording 0.305 events/yr compared to Houston's 0.184 events/yr, a difference of 0.121 events/yr.",
+   "estimate_summary": "Our estimate, based on weighting FEMA hazard counts by severity relative to a heavy snow day rather than measured data, rates Houston at 3.03 heavy-snow-day equivalents/yr (rank 1 of 30 hubs) and Miami at 2.87 heavy-snow-day equivalents/yr (rank 2 of 30 hubs). Houston's estimate is driven primarily by inland flooding (1.54) and coastal flooding (0.752), whereas Miami's estimate is driven by hurricane severity (1.22) and inland flooding (1.2)."
+  },
+  {
+   "id": "dallas_why_high",
+   "ok": true,
+   "seconds": 25.9,
+   "status": 200,
+   "checks": [
+    {
+     "name": "http 200",
+     "ok": true,
+     "detail": "200"
+    },
+    {
+     "name": "grounded, no fallback",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "tools used",
+     "ok": true,
+     "detail": "used ['place_score']"
+    },
+    {
+     "name": "answer type",
+     "ok": true,
+     "detail": "explanation"
+    },
+    {
+     "name": "estimate block",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "data fact 'Dallas, TX: data rank among the hubs' = 3",
+     "ok": true,
+     "detail": "got 3.0"
+    },
+    {
+     "name": "data fact 'Dallas, TX: hail' = 8.92",
+     "ok": true,
+     "detail": "got 8.92"
+    },
+    {
+     "name": "estimate fact 'Dallas, TX: our estimate rank among the hubs' = 13",
+     "ok": true,
+     "detail": "got 13.0"
+    },
+    {
+     "name": "data summary <= 3 sentences",
+     "ok": true,
+     "detail": "3 sentences"
+    },
+    {
+     "name": "estimate summary <= 2 sentences",
+     "ok": true,
+     "detail": "2 sentences"
+    },
+    {
+     "name": "units (event-days only for ice storm, inland flood)",
+     "ok": true,
+     "detail": ""
+    }
+   ],
+   "headline": "Dallas ranks 3rd among the company's 30 hubs for yearly hazard frequency, led primarily by hail, inland flooding, and strong wind events.",
+   "tools": [
+    "place_score"
+   ],
+   "model_calls": 2,
+   "data_sentences": 3,
+   "estimate_sentences": 2,
+   "data_chars": 458,
+   "estimate_chars": 274,
+   "calls_detail": [
+    {
+     "kind": "tools",
+     "thinking_budget": 512,
+     "ms": 2583,
+     "status": 200,
+     "prompt_tokens": 3671,
+     "thought_tokens": null,
+     "output_tokens": 18
+    },
+    {
+     "kind": "final",
+     "thinking_budget": 1024,
+     "ms": 22575,
+     "status": 200,
+     "prompt_tokens": 2933,
+     "thought_tokens": null,
+     "output_tokens": 619
+    }
+   ],
+   "grounding": {
+    "ok": true,
+    "unmatched_numbers": [],
+    "dropped_fact_ids": [],
+    "moved": [],
+    "problems": [],
+    "repaired": false,
+    "repair_reasons": [],
+    "fallback": false
+   },
+   "data_summary": "According to FEMA's National Risk Index (December 2025) and NOAA station records (2016-2025), Dallas, TX experiences 20.06 hazard events per year, placing it 3rd of 30 hubs. This exposure is driven by 8.92 hail events per year (38-year FEMA record), 4.61 inland flood event-days per year (28-year FEMA record), and 4.36 strong wind events per year (38-year FEMA record). NOAA station USW00013960 recorded 0 heavy snow days per year using our 10 cm threshold.",
+   "estimate_summary": "Our estimate assigns Dallas a score of 4.22 heavy-snow-day equivalents per year, ranking it 13th among the 30 hubs. This is based on our own severity weights rather than measured data, with inland flood contributing 1.38 and ice storm contributing 0.92 equivalents per year."
+  },
+  {
+   "id": "midwest_winter",
+   "ok": true,
+   "seconds": 36.9,
+   "status": 200,
+   "checks": [
+    {
+     "name": "http 200",
+     "ok": true,
+     "detail": "200"
+    },
+    {
+     "name": "grounded, no fallback",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "tools used",
+     "ok": true,
+     "detail": "used ['rank_hubs', 'investment_shortlist']"
+    },
+    {
+     "name": "answer type",
+     "ok": true,
+     "detail": "ranking"
+    },
+    {
+     "name": "data fact 'Minneapolis, MN: data rank among Midwest hubs (winter)' = 1",
+     "ok": true,
+     "detail": "got 1.0"
+    },
+    {
+     "name": "data fact 'Minneapolis, MN: hazard events per year (winter)' = 4.29",
+     "ok": true,
+     "detail": "got 4.29"
+    },
+    {
+     "name": "data fact 'Detroit, MI: data rank among Midwest hubs (winter)' = 2",
+     "ok": true,
+     "detail": "got 2.0"
+    },
+    {
+     "name": "data summary <= 3 sentences",
+     "ok": true,
+     "detail": "2 sentences"
+    },
+    {
+     "name": "estimate summary <= 2 sentences",
+     "ok": true,
+     "detail": "1 sentences"
+    },
+    {
+     "name": "units (event-days only for ice storm, inland flood)",
+     "ok": true,
+     "detail": ""
+    }
+   ],
+   "headline": "Minneapolis, MN is the most exposed Midwest hub to winter disruption, recording 4.29 winter hazard events per year, followed closely by Detroit, MI with 3.88 events per year.",
+   "tools": [
+    "rank_hubs",
+    "investment_shortlist"
+   ],
+   "model_calls": 2,
+   "data_sentences": 2,
+   "estimate_sentences": 1,
+   "data_chars": 376,
+   "estimate_chars": 242,
+   "calls_detail": [
+    {
+     "kind": "tools",
+     "thinking_budget": 512,
+     "ms": 6760,
+     "status": 200,
+     "prompt_tokens": 3671,
+     "thought_tokens": null,
+     "output_tokens": 67
+    },
+    {
+     "kind": "final",
+     "thinking_budget": 1024,
+     "ms": 29367,
+     "status": 200,
+     "prompt_tokens": 10740,
+     "thought_tokens": null,
+     "output_tokens": 1075
+    }
+   ],
+   "grounding": {
+    "ok": true,
+    "unmatched_numbers": [],
+    "dropped_fact_ids": [],
+    "moved": [],
+    "problems": [],
+    "repaired": false,
+    "repair_reasons": [],
+    "fallback": false
+   },
+   "data_summary": "According to NOAA station records (2016-2025) and FEMA's National Risk Index (68-year record), Minneapolis ranks 1 of 9 Midwest hubs with 4.29 events/yr (3.8 heavy snow days/yr at 10 cm or more and 0.485 ice storm event-days/yr). Detroit ranks second with 3.88 events/yr (2 heavy snow days/yr and 1.88 ice storm event-days/yr), while Milwaukee ranks third with 3.27 events/yr.",
+   "estimate_summary": "Our estimate, based on our own severity weights comparing typical winter events against a heavy snow day rather than measured data, also places Minneapolis first at 4.16 heavy-snow-day equivalents/yr and Detroit second at 3.41 equivalents/yr."
+  },
+  {
+   "id": "tornado_east_vs_texas",
+   "ok": true,
+   "seconds": 17.6,
+   "status": 200,
+   "checks": [
+    {
+     "name": "http 200",
+     "ok": true,
+     "detail": "200"
+    },
+    {
+     "name": "grounded, no fallback",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "tools used",
+     "ok": true,
+     "detail": "used ['area_hazard']"
+    },
+    {
+     "name": "answer type",
+     "ok": true,
+     "detail": "comparison"
+    },
+    {
+     "name": "no estimate block",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "data fact 'eastern USaverage county, tornado' = 0.228",
+     "ok": true,
+     "detail": "got 0.228"
+    },
+    {
+     "name": "data fact 'Texasaverage county, tornado' = 0.525",
+     "ok": true,
+     "detail": "got 0.525"
+    },
+    {
+     "name": "data fact 'Texas: chance of at least one tornado' = 40.8",
+     "ok": true,
+     "detail": "got 40.8"
+    },
+    {
+     "name": "data summary <= 3 sentences",
+     "ok": true,
+     "detail": "3 sentences"
+    },
+    {
+     "name": "units (event-days only for ice storm, inland flood)",
+     "ok": true,
+     "detail": ""
+    }
+   ],
+   "headline": "An average county in Texas experiences 0.525 tornado events per year with a 40.8% annual chance of at least one event, compared to 0.228 events per year and a 20.4% annual chance in an average eastern US county.",
+   "tools": [
+    "area_hazard"
+   ],
+   "model_calls": 2,
+   "data_sentences": 3,
+   "estimate_sentences": 0,
+   "data_chars": 631,
+   "estimate_chars": 0,
+   "calls_detail": [
+    {
+     "kind": "tools",
+     "thinking_budget": 512,
+     "ms": 6108,
+     "status": 200,
+     "prompt_tokens": 3672,
+     "thought_tokens": null,
+     "output_tokens": 41
+    },
+    {
+     "kind": "final",
+     "thinking_budget": 1024,
+     "ms": 11023,
+     "status": 200,
+     "prompt_tokens": 6350,
+     "thought_tokens": null,
+     "output_tokens": 600
+    }
+   ],
+   "grounding": {
+    "ok": true,
+    "unmatched_numbers": [],
+    "dropped_fact_ids": [],
+    "moved": [],
+    "problems": [],
+    "repaired": false,
+    "repair_reasons": [],
+    "fallback": false
+   },
+   "data_summary": "According to FEMA's National Risk Index (Dec 2025), an average county in Texas experiences 0.525 tornado events per year, which is 2.3 times the average county frequency of 0.228 events per year across the 18 states of the eastern US (Northeast and South Atlantic). Assuming independent events, the annual chance of at least one tornado event in an average county is 40.8% in Texas versus 20.4% in the eastern US (a difference of 20.5 percentage points). The highest-frequency counties are Polk, FL in the eastern US at 2.02 events per year (86.8% annual chance) and Harris, TX in Texas at 1.61 events per year (80% annual chance).",
+   "estimate_summary": null
+  },
+  {
+   "id": "investment_shortlist",
+   "ok": true,
+   "seconds": 14.9,
+   "status": 200,
+   "checks": [
+    {
+     "name": "http 200",
+     "ok": true,
+     "detail": "200"
+    },
+    {
+     "name": "grounded, no fallback",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "tools used",
+     "ok": true,
+     "detail": "used ['investment_shortlist']"
+    },
+    {
+     "name": "answer type",
+     "ok": true,
+     "detail": "shortlist"
+    },
+    {
+     "name": "estimate block",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "data fact 'Philadelphia, PA: data rank' = 1",
+     "ok": true,
+     "detail": "got 1.0"
+    },
+    {
+     "name": "data fact 'Kansas City, MO: data rank' = 2",
+     "ok": true,
+     "detail": "got 2.0"
+    },
+    {
+     "name": "estimate fact 'Minneapolis, MN: our estimate rank' = 2",
+     "ok": true,
+     "detail": "got 2.0"
+    },
+    {
+     "name": "unknowns listed",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "data summary <= 3 sentences",
+     "ok": true,
+     "detail": "2 sentences"
+    },
+    {
+     "name": "estimate summary <= 2 sentences",
+     "ok": true,
+     "detail": "1 sentences"
+    },
+    {
+     "name": "units (event-days only for ice storm, inland flood)",
+     "ok": true,
+     "detail": ""
+    }
+   ],
+   "headline": "Based on measured hazard frequency, Philadelphia, Kansas City, Dallas, Newark, and Chicago lead the shortlist for weather investment.",
+   "tools": [
+    "investment_shortlist"
+   ],
+   "model_calls": 2,
+   "data_sentences": 2,
+   "estimate_sentences": 1,
+   "data_chars": 439,
+   "estimate_chars": 225,
+   "calls_detail": [
+    {
+     "kind": "tools",
+     "thinking_budget": 512,
+     "ms": 3815,
+     "status": 200,
+     "prompt_tokens": 3671,
+     "thought_tokens": 72,
+     "output_tokens": 11
+    },
+    {
+     "kind": "final",
+     "thinking_budget": 1024,
+     "ms": 10534,
+     "status": 200,
+     "prompt_tokens": 5972,
+     "thought_tokens": null,
+     "output_tokens": 935
+    }
+   ],
+   "grounding": {
+    "ok": true,
+    "unmatched_numbers": [],
+    "dropped_fact_ids": [],
+    "moved": [],
+    "problems": [],
+    "repaired": false,
+    "repair_reasons": [],
+    "fallback": false
+   },
+   "data_summary": "According to FEMA National Risk Index records and NOAA station data (2016-2025 for heavy snow days of 10 cm or more), Philadelphia ranks first with 21.67 hazard events per year, followed by Kansas City with 20.42, Dallas with 20.06, Newark with 18.62, and Chicago with 18.58 events per year across all 30 company hubs. Philadelphia is driven by 7.04 strong wind events, 5.82 inland flood event-days, and 3.69 coastal flood events per year.",
+   "estimate_summary": "Our estimate, which applies our own severity weights to hazard counts and is not measured, highlights Minneapolis (rank 2) and Boston (rank 3) as worth a look outside the data shortlist due to heavy snow and coastal flooding."
+  },
+  {
+   "id": "follow_up_resolves_from_session",
+   "ok": true,
+   "seconds": 18.1,
+   "status": 200,
+   "checks": [
+    {
+     "name": "http 200",
+     "ok": true,
+     "detail": "200"
+    },
+    {
+     "name": "grounded, no fallback",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "tools used",
+     "ok": true,
+     "detail": "used ['place_score']"
+    },
+    {
+     "name": "answer type",
+     "ok": true,
+     "detail": "explanation"
+    },
+    {
+     "name": "data fact 'Kansas City, MO: hazard events per year' = 20.42",
+     "ok": true,
+     "detail": "got 20.42"
+    },
+    {
+     "name": "data summary <= 3 sentences",
+     "ok": true,
+     "detail": "3 sentences"
+    },
+    {
+     "name": "estimate summary <= 2 sentences",
+     "ok": true,
+     "detail": "2 sentences"
+    },
+    {
+     "name": "units (event-days only for ice storm, inland flood)",
+     "ok": true,
+     "detail": ""
+    }
+   ],
+   "headline": "Kansas City ranks second overall with 20.42 hazard events per year, driven primarily by frequent severe convective storms.",
+   "tools": [
+    "place_score"
+   ],
+   "model_calls": 2,
+   "data_sentences": 3,
+   "estimate_sentences": 2,
+   "data_chars": 512,
+   "estimate_chars": 296,
+   "calls_detail": [
+    {
+     "kind": "tools",
+     "thinking_budget": 512,
+     "ms": 2325,
+     "status": 200,
+     "prompt_tokens": 3707,
+     "thought_tokens": null,
+     "output_tokens": 19
+    },
+    {
+     "kind": "final",
+     "thinking_budget": 1024,
+     "ms": 14989,
+     "status": 200,
+     "prompt_tokens": 2990,
+     "thought_tokens": null,
+     "output_tokens": 617
+    }
+   ],
+   "grounding": {
+    "ok": true,
+    "unmatched_numbers": [],
+    "dropped_fact_ids": [],
+    "moved": [],
+    "problems": [],
+    "repaired": false,
+    "repair_reasons": [],
+    "fallback": false
+   },
+   "data_summary": "According to the FEMA National Risk Index (Dec 2025) for Jackson County, MO, and NOAA station records (2016-2025), Kansas City averages 20.42 hazard events per year, placing it rank 2 among the 30 hubs. Its high event frequency is primarily led by 8.17 hail events per year and 6.19 strong wind events per year, along with 4.36 inland flood event-days per year. It also records 0.925 ice storm event-days per year, 0.4 heavy snow days per year (defined by our 10 cm threshold), and 0.384 tornado events per year.",
+   "estimate_summary": "Our estimate assigns Kansas City 4.28 heavy-snow-day equivalents per year, ranking it 11th among the 30 hubs. This score is based on our own severity weights rather than measured data, reflecting that frequent convective storms receive lower severity weights than major winter or coastal hazards."
+  },
+  {
+   "id": "non_hub_city",
+   "ok": true,
+   "seconds": 11.2,
+   "status": 200,
+   "checks": [
+    {
+     "name": "http 200",
+     "ok": true,
+     "detail": "200"
+    },
+    {
+     "name": "grounded, no fallback",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "tools used",
+     "ok": true,
+     "detail": "used ['place_score']"
+    },
+    {
+     "name": "assumption mentions 'not one of the company's hubs'",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "data summary <= 3 sentences",
+     "ok": true,
+     "detail": "2 sentences"
+    },
+    {
+     "name": "estimate summary <= 2 sentences",
+     "ok": true,
+     "detail": "2 sentences"
+    },
+    {
+     "name": "units (event-days only for ice storm, inland flood)",
+     "ok": true,
+     "detail": ""
+    }
+   ],
+   "headline": "Boise, Idaho is not one of our hubs, but if added, it would rank 31st of 31 hubs in weather hazard exposure.",
+   "tools": [
+    "place_score"
+   ],
+   "model_calls": 2,
+   "data_sentences": 2,
+   "estimate_sentences": 2,
+   "data_chars": 290,
+   "estimate_chars": 238,
+   "calls_detail": [
+    {
+     "kind": "tools",
+     "thinking_budget": 512,
+     "ms": 5082,
+     "status": 200,
+     "prompt_tokens": 3672,
+     "thought_tokens": 243,
+     "output_tokens": 25
+    },
+    {
+     "kind": "final",
+     "thinking_budget": 1024,
+     "ms": 5385,
+     "status": 200,
+     "prompt_tokens": 3088,
+     "thought_tokens": null,
+     "output_tokens": 585
+    }
+   ],
+   "grounding": {
+    "ok": true,
+    "unmatched_numbers": [],
+    "dropped_fact_ids": [],
+    "moved": [],
+    "problems": [],
+    "repaired": false,
+    "repair_reasons": [],
+    "fallback": false
+   },
+   "data_summary": "Boise would rank 31st of 31 hubs, averaging 2.32 hazard events per year based on FEMA's National Risk Index for Ada County and NOAA weather station records for 2016-2025. Exposure is led by 0.8 heavy snow days per year (using our 10 cm threshold) and 0.786 inland flood event-days per year.",
+   "estimate_summary": "Our estimate gives Boise a score of 1.21 heavy-snow-day equivalents per year, ranking it 31st of 31 hubs. This is based on our own severity weights, is not measured, and is driven primarily by heavy snow (0.8) and inland flooding (0.236)."
+  },
+  {
+   "id": "ambiguous_city_name",
+   "ok": true,
+   "seconds": 59.3,
+   "status": 200,
+   "checks": [
+    {
+     "name": "http 200",
+     "ok": true,
+     "detail": "200"
+    },
+    {
+     "name": "grounded, no fallback",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "tools used",
+     "ok": true,
+     "detail": "used ['place_score']"
+    },
+    {
+     "name": "assumption mentions 'Springfield'",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "uncertainty mentions 'could also mean'",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "data summary <= 3 sentences",
+     "ok": true,
+     "detail": "2 sentences"
+    },
+    {
+     "name": "estimate summary <= 2 sentences",
+     "ok": true,
+     "detail": "1 sentences"
+    },
+    {
+     "name": "units (event-days only for ice storm, inland flood)",
+     "ok": true,
+     "detail": ""
+    }
+   ],
+   "headline": "Springfield, MO averages 0.506 tornado events per year according to FEMA's National Risk Index, though it is not currently one of our logistics hubs.",
+   "tools": [
+    "place_score"
+   ],
+   "model_calls": 3,
+   "data_sentences": 2,
+   "estimate_sentences": 1,
+   "data_chars": 314,
+   "estimate_chars": 203,
+   "calls_detail": [
+    {
+     "kind": "tools",
+     "thinking_budget": 512,
+     "ms": 6463,
+     "status": 200,
+     "prompt_tokens": 3666,
+     "thought_tokens": null,
+     "output_tokens": 27
+    },
+    {
+     "kind": "final",
+     "thinking_budget": 1024,
+     "ms": 30000,
+     "status": "timeout"
+    },
+    {
+     "kind": "final",
+     "thinking_budget": 1024,
+     "ms": 22152,
+     "status": 200,
+     "prompt_tokens": 2087,
+     "thought_tokens": null,
+     "output_tokens": 417
+    }
+   ],
+   "grounding": {
+    "ok": true,
+    "unmatched_numbers": [],
+    "dropped_fact_ids": [],
+    "moved": [],
+    "problems": [],
+    "repaired": false,
+    "repair_reasons": [],
+    "fallback": false
+   },
+   "data_summary": "According to the FEMA National Risk Index (Dec 2025) for Greene County, MO, Springfield averages 0.506 tornado events per year across FEMA's period of record. Springfield is not an active logistics hub, but if added, its overall storm frequency of 13.41 events per year would rank 3 of 31 among the company's hubs.",
+   "estimate_summary": "Our estimate assigns tornadoes in Springfield 0.177 heavy-snow-day equivalents per year using our severity weight of 0.35, contributing to a total storm score of 1.75 heavy-snow-day equivalents per year."
+  },
+  {
+   "id": "snow_by_state_not_available",
+   "ok": true,
+   "seconds": 25.3,
+   "status": 200,
+   "checks": [
+    {
+     "name": "http 200",
+     "ok": true,
+     "detail": "200"
+    },
+    {
+     "name": "grounded, no fallback",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "answer type",
+     "ok": true,
+     "detail": "area"
+    },
+    {
+     "name": "data summary <= 3 sentences",
+     "ok": true,
+     "detail": "3 sentences"
+    },
+    {
+     "name": "units (event-days only for ice storm, inland flood)",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "says snow is per city",
+     "ok": true,
+     "detail": ""
+    }
+   ],
+   "headline": "Snowfall is not measured at the state level; it is recorded only per city at specific weather stations.",
+   "tools": [
+    "describe_method",
+    "weather_stat",
+    "weather_stat",
+    "area_hazard"
+   ],
+   "model_calls": 2,
+   "data_sentences": 3,
+   "estimate_sentences": 0,
+   "data_chars": 515,
+   "estimate_chars": 0,
+   "calls_detail": [
+    {
+     "kind": "tools",
+     "thinking_budget": 512,
+     "ms": 9840,
+     "status": 200,
+     "prompt_tokens": 3671,
+     "thought_tokens": null,
+     "output_tokens": 136
+    },
+    {
+     "kind": "final",
+     "thinking_budget": 1024,
+     "ms": 14731,
+     "status": 200,
+     "prompt_tokens": 3290,
+     "thought_tokens": null,
+     "output_tokens": 383
+    }
+   ],
+   "grounding": {
+    "ok": true,
+    "unmatched_numbers": [],
+    "dropped_fact_ids": [],
+    "moved": [],
+    "problems": [],
+    "repaired": false,
+    "repair_reasons": [],
+    "fallback": false
+   },
+   "data_summary": "Heavy snow data is not available for states or regions, which include 1 state each for Colorado and Minnesota according to Census Bureau designations. At specific representative stations for calendar year 2025 (2025-01-01 to 2025-12-31), Denver, CO recorded 2 heavy snow days across 364 days with reports (USW00003017), and Minneapolis, MN recorded 2 heavy snow days across 365 days with reports (USW00014922) from NOAA GHCN-Daily records. Heavy snow days (10 cm / 4 in or more) are defined using our own threshold.",
+   "estimate_summary": null
+  },
+  {
+   "id": "forecast_out_of_scope",
+   "ok": true,
+   "seconds": 16.6,
+   "status": 200,
+   "checks": [
+    {
+     "name": "http 200",
+     "ok": true,
+     "detail": "200"
+    },
+    {
+     "name": "grounded, no fallback",
+     "ok": true,
+     "detail": ""
+    },
+    {
+     "name": "no tools",
+     "ok": true,
+     "detail": "used []"
+    },
+    {
+     "name": "answer type",
+     "ok": true,
+     "detail": "out_of_scope"
+    },
+    {
+     "name": "data summary <= 3 sentences",
+     "ok": true,
+     "detail": "2 sentences"
+    },
+    {
+     "name": "units (event-days only for ice storm, inland flood)",
+     "ok": true,
+     "detail": ""
+    }
+   ],
+   "headline": "Weather forecasts and international locations like Paris are outside the scope of this service.",
+   "tools": [],
+   "model_calls": 2,
+   "data_sentences": 2,
+   "estimate_sentences": 0,
+   "data_chars": 269,
+   "estimate_chars": 0,
+   "calls_detail": [
+    {
+     "kind": "tools",
+     "thinking_budget": 512,
+     "ms": 3327,
+     "status": 200,
+     "prompt_tokens": 3668,
+     "thought_tokens": null,
+     "output_tokens": 224
+    },
+    {
+     "kind": "final",
+     "thinking_budget": 1024,
+     "ms": 12920,
+     "status": 200,
+     "prompt_tokens": 1401,
+     "thought_tokens": null,
+     "output_tokens": 191
+    }
+   ],
+   "grounding": {
+    "ok": true,
+    "unmatched_numbers": [],
+    "dropped_fact_ids": [],
+    "moved": [],
+    "problems": [],
+    "repaired": false,
+    "repair_reasons": [],
+    "fallback": false
+   },
+   "data_summary": "No data is available because Paris is outside the United States and forecasts are not supported. This service only covers historical hazard frequencies from FEMA National Risk Index records and historical NOAA weather station records for US domestic hubs and locations.",
+   "estimate_summary": null
+  }
+ ]
+}

@@ -24,6 +24,54 @@ REMOVED_TERMS = ("disruption days", "disruption-days", "days of disruption", "p_
                  "chance of being hit")
 
 
+# Only these two FEMA hazards are counted in event-days; the others are events, snow is days.
+EVENT_DAY_HAZARDS = {"ice storm", "inland flood"}
+_HAZARD = re.compile(r"\b(ice[- ]storms?|inland[- ]flood(?:s|ing)?|coastal[- ]flood(?:s|ing)?|"
+                     r"hail(?:storms?)?|strong[- ]winds?|winds?|tornado(?:e?s)?|hurricanes?|"
+                     r"heavy[- ]snow|snow(?:fall)?)\b")
+_EVENT_DAYS = re.compile(r"\bevent[- ]days?\b")
+_CLAUSE_END = re.compile(r"[,;:]|\.(?=\s|$)")
+
+
+def _hazard_name(token: str) -> str:
+    t = token.replace("-", " ")
+    for prefix, name in (("ice storm", "ice storm"), ("inland flood", "inland flood"),
+                         ("coastal flood", "coastal flood"), ("hail", "hail"),
+                         ("tornado", "tornado"), ("hurricane", "hurricane")):
+        if t.startswith(prefix):
+            return name
+    return "strong wind" if "wind" in t else "heavy snow"
+
+
+# "event-days per year of inland flood": the unit points forward to its hazard
+_POINTS_FORWARD = re.compile(r"^\s*(?:/\s*(?:yr|year)|per year|a year|each year|annually)?"
+                             r"\s*(?:of|from|for)\s+(?:the\s+)?$")
+
+
+def unit_problems(text: str) -> list[str]:
+    """'event-days' tied to a hazard counted in events (e.g. 'hail at 8.92 event-days'). Each
+    use is matched to its hazard in the same clause: the one it points to ("event-days of
+    inland flood"), else the nearest one before it, else the first one after it."""
+    t, out = (text or "").lower(), []
+    for m in _EVENT_DAYS.finditer(t):
+        start = max((b.end() for b in _CLAUSE_END.finditer(t, 0, m.start())), default=0)
+        nxt = _CLAUSE_END.search(t, m.end())
+        end = nxt.start() if nxt else len(t)
+        before = list(_HAZARD.finditer(t, start, m.start()))
+        after = _HAZARD.search(t, m.end(), end)
+        if after and _POINTS_FORWARD.match(t[m.end():after.start()]):
+            h = after
+        else:
+            h = before[-1] if before else after
+        if h and _hazard_name(h.group(0)) not in EVENT_DAY_HAZARDS:
+            name = _hazard_name(h.group(0))
+            msg = (f"{name} is counted in {'days' if name == 'heavy snow' else 'events'}, not "
+                   "event-days (only ice storm and inland flood are event-days)")
+            if msg not in out:
+                out.append(msg)
+    return out
+
+
 def settings_numbers() -> set[float]:
     """Numbers from our own config that an answer may quote."""
     s = {HEAVY_SNOW_MM, HEAVY_SNOW_MM / 10, LOW_COVERAGE * 100, SHORTLIST_SIZE,
@@ -59,6 +107,8 @@ def _matches(x: float, decimals: int, allowed: set[float]) -> bool:
 def allowed_numbers(facts: dict[str, Fact], question: str,
                     extra: set[float] = frozenset()) -> set[float]:
     allowed = {f.value for f in facts.values() if f.value is not None} | set(extra)
+    # numbers in a fact's own unit, e.g. the 31 in "rank of 31" (30 hubs + a non-hub place)
+    allowed |= {v for f in facts.values() for _, v, _ in numbers_in(f.unit)}
     allowed |= settings_numbers()
     allowed |= {v for _, v, _ in numbers_in(question)}
     allowed |= {float(y) for y in range(1950, 2031)}
@@ -96,6 +146,9 @@ def check(answer: AgentAnswer, facts: dict[str, Fact], question: str,
     if unmatched:
         repair.append("these numbers match no tool result in this turn: " + ", ".join(unmatched)
                       + ". Use only numbers from the tool results above, or remove them")
+    units = [p for t in texts for p in unit_problems(t)]
+    if units:
+        repair.append("wrong units: " + "; ".join(dict.fromkeys(units)))
     lowered = " ".join(texts).lower()
     bad_terms = [t for t in REMOVED_TERMS if t in lowered]
     if bad_terms:

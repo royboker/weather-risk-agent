@@ -147,7 +147,8 @@
   - The score is frozen: complete years 2016-2025 plus static FEMA data cannot change until 2027, so diffing score snapshots would never fire.
   - The alert will use the rolling 365 days to last_obs_date instead (the Q3 answer): heavy-snow days and other NOAA counts against the hub's 2016-2025 baseline, snapshotted after each data refresh.
 
-## Stage 3: agent + API. DONE and deployed (22 Dec)
+## Stage 3: agent + API. DONE and deployed (commit 8ca346e, 22 Dec)
+- **Speed and clarity follow-up (22 Dec):** after the first tool round, go straight to the final answer; `AgentAnswer.needs_more_data` asks for another tool round (at most 3). Simple questions take 2 Gemini calls instead of 3. Shorter text (data 2-3 sentences, estimate 1-2; the rest is in the facts table). Fact labels name their unit, and a code check sends "event-days" on anything but ice storm and inland flood back for repair. The docs say the number check doesn't prove a number belongs to the right city, which is why the UI shows the facts table from code. Thinking caps on every call and 15 s / 45 s timeouts with one retry. Evals 11/11: median 19.9 s with 33 calls before; 12.1 s and 18.1 s with 24-25 calls after (Gemini's own speed varies; see design doc section 11).
 - **Design fixes from the review (22 Dec), all built:**
   1. Limits on the public URL: 6 questions a minute per address (Workers Rate Limiting binding, address hashed) and a global cap of 1,500 Gemini calls a day (D1 `usage_daily`); 429 with a clear message and Retry-After. Both numbers are our choice.
   2. No assignment example (Dallas or any other) in the system prompt or tool texts; the rules are general, and a test checks the declarations.
@@ -174,4 +175,4 @@
 - **Open decisions:** see section 9 of the design doc.
 
 ## Stage 4-8 (unchanged)
-- 4 cloud (one Worker + cron), 5 UI/UX, 6 evals (pytest + agent cases), 7 bonus alerts + voice, 8 README, description, architecture doc and session export.
+- 4 cloud (one Worker + cron), 5 UI/UX (must show the facts table from code beside the text, and a real loading state), 6 evals (pytest + agent cases), 7 bonus alerts + voice, 8 README, description, architecture doc and session export.

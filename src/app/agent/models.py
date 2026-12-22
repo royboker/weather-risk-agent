@@ -167,18 +167,26 @@ AnswerType = Literal["ranking", "comparison", "explanation", "weather_stat", "ar
 
 
 class DataBlock(BaseModel):
-    summary: str = Field(description="The data, with sources. Numbers must match the cited facts.")
+    summary: str = Field(description="2-3 sentences: the figures that matter most, with their "
+                         "source. Numbers must match the cited facts.")
     fact_ids: list[str] = Field(default_factory=list,
-                                description="Ids of the data facts this summary uses")
+                                description="Every data fact that supports the answer, also "
+                                "ones the text does not mention: they make the facts table")
 
 
 class EstimateBlock(BaseModel):
-    summary: str = Field(description="Starts with 'Our estimate'. Weighted counts, never data.")
+    summary: str = Field(description="1-2 sentences, starting with 'Our estimate'. Weighted "
+                         "counts, never data.")
     fact_ids: list[str] = Field(default_factory=list,
-                                description="Ids of the estimate facts this summary uses")
+                                description="Every estimate fact that supports the answer")
 
 
 class AgentAnswer(BaseModel):
+    needs_more_data: bool = Field(False, description="True only if the tool results above "
+                                  "cannot answer the question and another tool call would. "
+                                  "Then keep the other fields short: they are not shown.")
+    missing: str | None = Field(None, max_length=300, description="Only with needs_more_data: "
+                                "what is missing (place, measure, period)")
     answer_type: AnswerType
     headline: str = Field(max_length=400, description="One or two sentences, led by the data")
     premise_check: str | None = Field(None, description="Only when the question assumes "
@@ -219,6 +227,7 @@ class Grounding(BaseModel):
     moved: list[str] = []
     problems: list[str] = []
     repaired: bool = False
+    repair_reasons: list[str] = []  # why the first answer was sent back
     fallback: bool = False
 
 

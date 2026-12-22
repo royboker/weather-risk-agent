@@ -13,13 +13,16 @@ from app.agent.models import (AgentAnswer, ChatAnswer, DataSection, EstimateSect
                               Grounding, Uncertainty, tool_declarations)
 from app.core.assumptions import ESTIMATE_VIEW, LIMITS, UNKNOWNS
 
-MAX_ROUNDS = 6
-# Thinking budgets (tokens). Choosing tools keeps the model's default. Writing the JSON from
+MAX_TOOL_ROUNDS = 3  # tool rounds per question: the first, plus up to two "more data" rounds
+# Thinking budgets (tokens), hard caps. Writing the JSON from
 # tool results needs little reasoning: at the default level the final call took ~20 s (1,251
 # thinking tokens); thinkingLevel "low" is not a cap (one shortlist answer still used 4,140).
-# Later tool rounds only decide whether more data is needed (the prompt asks for DONE).
+# A "more data" round only fetches what the final answer named as missing.
 FINAL_THINKING = 1024
 LATER_ROUND_THINKING = 256
+# Choosing tools: at the default level the first call used 677-1,415 thought tokens and took
+# 6-21 s, the slowest step once the extra round was gone. A cap keeps it to a few seconds.
+FIRST_ROUND_THINKING = 512
 TOOL_TO_TYPE = {"rank_hubs": "ranking", "place_score": "explanation",
                 "compare_places": "comparison", "weather_stat": "weather_stat",
                 "area_hazard": "area", "investment_shortlist": "shortlist",
@@ -92,90 +95,113 @@ def fallback_answer(toolbox, reason: str) -> ChatAnswer:
         uncertainty=Uncertainty(level="high", reasons=[reason] + list(notes.uncertainty)))
 
 
+async def _run_calls(toolbox, content: dict, seen: dict, traces: list) -> tuple[list, bool, bool]:
+    """Run every function call in a model turn. Returns (functionResponse parts, any calls,
+    any repeated call). A repeated call gets its earlier result and is not run again."""
+    calls = [p["functionCall"] for p in content.get("parts", []) if "functionCall" in p]
+    parts, repeated = [], False
+    for c in calls:
+        key = c["name"] + json.dumps(c.get("args") or {}, sort_keys=True)
+        if key in seen:
+            result, repeated = seen[key], True
+        else:
+            result, trace = await toolbox.run(c["name"], c.get("args") or {})
+            seen[key] = result
+            traces.append(trace)
+        resp = {"name": c["name"], "response": result}
+        if c.get("id"):
+            resp["id"] = c["id"]
+        parts.append({"functionResponse": resp})
+    return parts, bool(calls), repeated
+
+
 async def run_turn(llm, toolbox, question: str, history: list[dict], today,
                    last_obs_date: str | None, context: str = "") -> dict:
-    """Returns {answer: ChatAnswer, grounding: Grounding, traces, timings_ms}."""
+    """One question: a tools round, then straight to the final answer in the schema. Only if
+    that answer says needs_more_data are the tools offered again (up to MAX_TOOL_ROUNDS).
+    Then the number check, one repair, and a code-built fallback.
+    Returns {answer: ChatAnswer, grounding: Grounding, traces, guard, timings_ms}."""
     t0 = time.perf_counter()
     system = prompt.system_prompt(today, last_obs_date)
     user_text = question if not context else f"{context}\n\nQuestion: {question}"
     contents = list(history) + [{"role": "user", "parts": [{"text": user_text}]}]
     decls = tool_declarations()
+    schema = AgentAnswer.model_json_schema()
     seen: dict[str, dict] = {}
-    traces, rounds, guard = [], 0, None
+    traces: list = []
+    rounds, guard, more_data_asked = 0, None, []
 
-    for rounds in range(1, MAX_ROUNDS + 1):
-        try:
-            content = await llm.generate(system, contents, tools=decls,
-                                         thinking=LATER_ROUND_THINKING if rounds > 1 else None)
-        except GeminiError:
-            if not traces:
-                raise  # nothing gathered yet: the API answers 503
-            guard = "model error"  # keep the facts gathered so far
-            break
+    async def tools_round(thinking) -> list:
+        """One model turn with the tools; returns the parts for the next user turn."""
+        nonlocal rounds, guard
+        content = await llm.generate(system, contents, tools=decls, thinking=thinking)
         contents.append(content)
-        calls = [p["functionCall"] for p in content.get("parts", []) if "functionCall" in p]
-        if not calls:
-            break
-        parts, repeated = [], False
-        for c in calls:
-            key = c["name"] + json.dumps(c.get("args") or {}, sort_keys=True)
-            if key in seen:
-                result, repeated = seen[key], True
-            else:
-                result, trace = await toolbox.run(c["name"], c.get("args") or {})
-                seen[key] = result
-                traces.append(trace)
-            resp = {"name": c["name"], "response": result}
-            if c.get("id"):
-                resp["id"] = c["id"]
-            parts.append({"functionResponse": resp})
-        contents.append({"role": "user", "parts": parts})
+        parts, called, repeated = await _run_calls(toolbox, content, seen, traces)
+        if called:
+            rounds += 1
         if repeated:
             guard = "repeated call"
-            break
-    else:
-        guard = "round limit"
-    t_tools = time.perf_counter()
+        return parts, called, repeated
 
-    contents.append({"role": "user", "parts": [{"text": prompt.FINAL_TURN}]})
-    schema = AgentAnswer.model_json_schema()
-    facts = toolbox.facts.facts
-    answer, g, problems, repaired = None, None, [], False
-    for attempt in range(2):
+    parts, called, repeated = await tools_round(FIRST_ROUND_THINKING)
+    tools_open = not repeated  # even with no call yet, the final answer may ask for data
+    answer, g, problems, repaired, text = None, None, [], False, prompt.FINAL_TURN
+    repair_reasons: list[str] = []
+    while True:
+        if not tools_open or rounds >= MAX_TOOL_ROUNDS:
+            text = prompt.FINAL_TURN_LAST if text == prompt.FINAL_TURN else text
+        contents.append({"role": "user", "parts": parts + [{"text": text}]})
         try:
-            content = await llm.generate(system, contents, schema=schema,
-                                         thinking=FINAL_THINKING)
+            content = await llm.generate(system, contents, schema=schema, thinking=FINAL_THINKING)
         except GeminiError as e:
-            if not facts:
-                raise
+            if not toolbox.facts.facts:
+                raise  # nothing gathered: the API answers 503
             answer, problems = None, [f"the model did not answer ({str(e)[:120]})"]
             break
+        contents.append(content)
         try:
             answer = AgentAnswer.model_validate_json(_text(content))
-            g = grounding.check(answer, facts, question, toolbox.allowed_numbers)
-            problems = g["repair"]
         except ValidationError as e:
             answer, problems = None, [f"the JSON does not match the schema: {_schema_errors(e)}"]
-        if not problems:
+        if (answer is not None and answer.needs_more_data and tools_open
+                and rounds < MAX_TOOL_ROUNDS):
+            more_data_asked.append(answer.missing or "")
+            contents.append({"role": "user", "parts": [{"text": prompt.more_data_turn(
+                answer.missing)}]})
+            try:
+                parts, called, repeated = await tools_round(LATER_ROUND_THINKING)
+            except GeminiError:
+                parts, called, repeated = [], False, False
+                guard = "model error"
+            tools_open = called and not repeated
+            text = prompt.FINAL_TURN
+            continue
+        if answer is not None:
+            g = grounding.check(answer, toolbox.facts.facts, question, toolbox.allowed_numbers)
+            problems = g["repair"]
+        if not problems or repaired:
             break
-        if attempt == 0:
-            repaired = True
-            contents.append(content)
-            contents.append({"role": "user", "parts": [{"text": prompt.repair_turn(problems)}]})
+        repaired, parts, text = True, [], prompt.repair_turn(problems)
+        repair_reasons = list(problems)
 
     if answer is not None and not problems:
         chat = build_answer(answer, g, toolbox)
+        if answer.needs_more_data:  # the last final still wanted data: say so
+            chat.uncertainty.level = "high"
+            chat.uncertainty.reasons.append("The agent could not get all the data it needed"
+                                            + (f": {answer.missing}" if answer.missing else "."))
         ground = Grounding(ok=True, dropped_fact_ids=g["dropped"], moved=g["moved"],
-                           problems=g["fixes"], repaired=repaired)
+                           problems=g["fixes"], repaired=repaired,
+                           repair_reasons=repair_reasons)
     else:
         chat = fallback_answer(toolbox, "the model's answer did not pass the checks: "
                                + "; ".join(problems)[:300])
         ground = Grounding(ok=False, unmatched_numbers=(g or {}).get("unmatched", []),
                            dropped_fact_ids=(g or {}).get("dropped", []), problems=problems,
-                           repaired=repaired, fallback=True)
+                           repaired=repaired, repair_reasons=repair_reasons, fallback=True)
     t_end = time.perf_counter()
     return {"answer": chat, "grounding": ground, "traces": traces, "guard": guard,
-            "timings_ms": {"tools_phase": int((t_tools - t0) * 1000),
-                           "final_phase": int((t_end - t_tools) * 1000),
-                           "total": int((t_end - t0) * 1000), "rounds": rounds,
-                           "model_calls": llm.calls, "model_ms": llm.ms}}
+            "more_data": more_data_asked,
+            "timings_ms": {"total": int((t_end - t0) * 1000), "rounds": rounds,
+                           "model_calls": llm.calls, "model_ms": llm.ms,
+                           "tools_ms": sum(t.ms for t in traces)}}

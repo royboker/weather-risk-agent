@@ -72,6 +72,16 @@ def _unit(code: str) -> str:
                                                                                     "events/yr")
 
 
+NOUN = {"events/yr": "events per year", "event-days/yr": "event-days per year",
+        "days/yr": "days per year"}
+
+
+def _hz(code: str) -> str:
+    """A hazard with its own counting unit, so a label can't borrow a neighbour's unit:
+    'hail events per year', 'inland flood event-days per year', 'heavy snow days per year'."""
+    return f"{BY_HAZARD[code].name.lower()} {NOUN[_unit(code)]}"
+
+
 def _name(loc: dict) -> str:
     return f"{loc['city']}, {loc['state']}"
 
@@ -172,7 +182,7 @@ class Toolbox:
                 self.notes.high = True
                 self.notes.add(self.notes.uncertainty, f"{name}: {c['name'].lower()} is not "
                                "available, so the total is incomplete.")
-            out.append(self.facts.add(f"{name}: {c['name'].lower()}", c["events_per_year"],
+            out.append(self.facts.add(f"{name}: {_hz(code)}", c["events_per_year"],
                                       _unit(code), "data",
                                       "measured" if code == "SNOW" else "published",
                                       self._fema_source(code, loc), RECORD[code], note))
@@ -208,7 +218,7 @@ class Toolbox:
                   self.facts.add(f"{nm}: hazard events per year{gl}", d["events_per_year"],
                                  "events/yr", "data", "computed", src, period)]
             for x in d["drivers"]:
-                fs.append(self.facts.add(f"{nm}: {x['name'].lower()}", x["events_per_year"],
+                fs.append(self.facts.add(f"{nm}: {_hz(x['hazard'])}", x["events_per_year"],
                                          _unit(x["hazard"]), "data",
                                          "measured" if x["hazard"] == "SNOW" else "published",
                                          self._fema_source(x["hazard"], h),
@@ -343,7 +353,7 @@ class Toolbox:
                 vals = [(n, next(c["events_per_year"] for c in o["data"]["components"]
                                  if c["hazard"] == code)) for n, o in outs]
                 hname = BY_HAZARD[code].name.lower()
-                add_pairs(vals, hname, _unit(code), "data")
+                add_pairs(vals, _hz(code), _unit(code), "data")
                 if inp.with_chance:
                     add_pairs([(n, areas.chance(v)) for n, v in vals],
                               f"chance of at least one {hname} a year", "percentage points",
@@ -431,9 +441,9 @@ class Toolbox:
                                      "computed", src),
                       self.facts.add(f"{label}: counties with {hz} data", st["with_data"],
                                      "counties", "data", "computed", src),
-                      self.facts.add(f"{label}: average county, {hz}", st["mean"], unit, "data",
+                      self.facts.add(f"{label}: average county, {_hz(code)}", st["mean"], unit, "data",
                                      "computed", src, rec, "unweighted mean of county frequencies"),
-                      self.facts.add(f"{label}: median county, {hz}", st["median"], unit, "data",
+                      self.facts.add(f"{label}: median county, {_hz(code)}", st["median"], unit, "data",
                                      "computed", src, rec)]
                 if inp.with_chance:
                     fs.append(self.facts.add(f"{label}: chance of at least one {hz} "
@@ -443,7 +453,7 @@ class Toolbox:
                                              src, rec, areas.CHANCE_NOTE))
                 for t in st["top_counties"]:
                     fs.append(self.facts.add(f"{label}: high county, {t['county']} {t['state']}, "
-                                             f"{hz}", t["value"], unit, "data", "published", src,
+                                             f"{_hz(code)}", t["value"], unit, "data", "published", src,
                                              rec))
                     if inp.with_chance:
                         fs.append(self.facts.add(f"{t['county']} {t['state']}: chance of at least "
@@ -454,7 +464,7 @@ class Toolbox:
                 shown = (sorted(sm) if len(sm) <= 20 else
                          sorted(sm, key=lambda s: -sm[s])[:5] + sorted(sm, key=lambda s: sm[s])[:3])
                 for s in dict.fromkeys(shown):
-                    fs.append(self.facts.add(f"{label}: average county in {s}, {hz}", sm[s], unit,
+                    fs.append(self.facts.add(f"{label}: average county in {s}, {_hz(code)}", sm[s], unit,
                                              "data", "computed", src, rec))
                 if st["missing"]:
                     self.notes.add(self.notes.uncertainty, f"{label}: {st['missing']} counties "
@@ -471,10 +481,10 @@ class Toolbox:
                         continue
                     hi, lo = pr["higher"], pr["lower"]
                     comparisons.append(self.facts.add(
-                        f"{hi} vs {lo}: average county {hz}, difference ({hi} higher)",
+                        f"{hi} vs {lo}: average county {_hz(code)}, difference ({hi} higher)",
                         pr["difference"], unit, "data", "computed", src))
                     comparisons.append(self.facts.add(
-                        f"{hi} vs {lo}: average county {hz}, ratio ({hi} / {lo})", pr["ratio"],
+                        f"{hi} vs {lo}: average county {_hz(code)}, ratio ({hi} / {lo})", pr["ratio"],
                         "times", "data", "computed", src, None, pr["note"]))
                     if inp.with_chance:
                         ch = compare.pairs([(n, areas.chance(v)) for n, v in items
@@ -507,7 +517,7 @@ class Toolbox:
                                  "events/yr", "data", "computed", src, period)]
             if with_data_counts:
                 for x in h["data"]["top_counts"]:
-                    fs.append(self.facts.add(f"{nm}: {x['name'].lower()}", x["events_per_year"],
+                    fs.append(self.facts.add(f"{nm}: {_hz(x['hazard'])}", x["events_per_year"],
                                              _unit(x["hazard"]), "data",
                                              "measured" if x["hazard"] == "SNOW" else "published",
                                              self._fema_source(x["hazard"], h),

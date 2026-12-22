@@ -8,7 +8,7 @@ from datetime import date
 import pytest
 from pydantic import ValidationError
 
-from app.agent import grounding, loop
+from app.agent import grounding, loop, prompt
 from app.agent import models as M
 from app.agent.facts import FactBook
 from app.agent.tools import Toolbox
@@ -231,55 +231,83 @@ def run(llm, tb=None, q="What percentage of days in Denver last year had snowfal
     return asyncio.run(loop.run_turn(llm, tb, q, [], TODAY, "2026-12-18")), tb
 
 
-def test_loop_runs_tools_then_asks_for_the_schema_and_echoes_the_call_id():
-    llm = FakeLLM([call("weather_stat", DENVER_ARGS, "abc"),
-                   {"role": "model", "parts": [{"text": "done"}]}, good_final()])
+def more(missing="Denver heavy snow days"):
+    return final({"needs_more_data": True, "missing": missing, "answer_type": "weather_stat",
+                  "headline": "Pending.", "data": {"summary": "Pending.", "fact_ids": []}})
+
+
+def test_after_the_tools_the_next_call_is_the_final_answer():
+    llm = FakeLLM([call("weather_stat", DENVER_ARGS, "abc"), good_final()])
     out, _ = run(llm)
     assert out["grounding"].ok and not out["grounding"].fallback
-    resp = llm.requests[1]["contents"][-1]["parts"][0]["functionResponse"]
-    assert resp["id"] == "abc" and resp["name"] == "weather_stat"
+    assert [r["tools"] for r in llm.requests] == [True, False]  # 2 model calls, not 3
+    assert [r["schema"] for r in llm.requests] == [False, True]
+    last = llm.requests[1]["contents"][-1]
+    assert last["role"] == "user" and last["parts"][0]["functionResponse"]["id"] == "abc"
+    assert last["parts"][-1]["text"] == prompt.FINAL_TURN  # results and request in one turn
     assert llm.requests[1]["contents"][-2]["parts"][0]["thoughtSignature"] == "sig"  # verbatim
-    assert [r["tools"] for r in llm.requests] == [True, True, False]
-    assert llm.requests[-1]["schema"] and llm.requests[-1]["contents"][-1]["role"] == "user"
-    assert llm.requests[-1]["thinking"] == loop.FINAL_THINKING and llm.requests[0]["thinking"] is None
-    assert llm.requests[1]["thinking"] == loop.LATER_ROUND_THINKING
+    assert llm.requests[1]["thinking"] == loop.FINAL_THINKING
+    assert llm.requests[0]["thinking"] == loop.FIRST_ROUND_THINKING
     a = out["answer"]
     assert [f.value for f in a.data.facts] == [26, 364, 7.1] and a.estimate is None
+    assert out["timings_ms"]["model_calls"] == 2 and out["timings_ms"]["rounds"] == 1
 
 
 def test_two_calls_in_one_turn_both_get_answers():
     two = {"role": "model", "parts": [
         {"functionCall": {"name": "weather_stat", "args": DENVER_ARGS, "id": "a"}},
         {"functionCall": {"name": "describe_method", "args": {"topic": "limits"}, "id": "b"}}]}
-    llm = FakeLLM([two, {"role": "model", "parts": [{"text": "ok"}]}, good_final()])
+    llm = FakeLLM([two, good_final()])
     out, _ = run(llm)
     parts = llm.requests[1]["contents"][-1]["parts"]
-    assert [p["functionResponse"]["id"] for p in parts] == ["a", "b"]
+    assert [p["functionResponse"]["id"] for p in parts[:2]] == ["a", "b"]
     assert [t.name for t in out["traces"]] == ["weather_stat", "describe_method"]
 
 
-def test_a_repeated_call_stops_the_tools_phase():
-    llm = FakeLLM([call("weather_stat", DENVER_ARGS), call("weather_stat", DENVER_ARGS),
+def test_tools_are_offered_again_only_when_the_answer_needs_more_data():
+    llm = FakeLLM([call("describe_method", {"topic": "limits"}), more("Denver snowfall days"),
+                   call("weather_stat", DENVER_ARGS, "c2"), good_final()])
+    out, _ = run(llm)
+    assert [r["tools"] for r in llm.requests] == [True, False, True, False]
+    assert "Denver snowfall days" in llm.requests[2]["contents"][-1]["parts"][0]["text"]
+    assert llm.requests[2]["thinking"] == loop.LATER_ROUND_THINKING
+    assert out["timings_ms"]["rounds"] == 2 and out["more_data"] == ["Denver snowfall days"]
+    assert out["grounding"].ok and [t.name for t in out["traces"]] == ["describe_method", "weather_stat"]
+
+
+def test_a_repeated_call_closes_the_tools():
+    llm = FakeLLM([call("weather_stat", DENVER_ARGS), more(), call("weather_stat", DENVER_ARGS),
                    good_final()])
     out, _ = run(llm)
     assert out["guard"] == "repeated call" and len(out["traces"]) == 1 and out["grounding"].ok
+    assert llm.requests[-1]["contents"][-1]["parts"][-1]["text"] == prompt.FINAL_TURN_LAST
+
+
+def test_still_missing_data_after_the_last_round_is_said_plainly():
+    llm = FakeLLM([call("describe_method", {"topic": "limits"}), more(),
+                   call("describe_method", {"topic": "weights"}), more(),
+                   call("describe_method", {"topic": "sources"}), more("x")])
+    out, _ = run(llm)
+    assert out["timings_ms"]["rounds"] == loop.MAX_TOOL_ROUNDS
+    assert llm.requests[-1]["contents"][-1]["parts"][-1]["text"] == prompt.FINAL_TURN_LAST
+    a = out["answer"]
+    assert a.uncertainty.level == "high" and "could not get all the data" in a.uncertainty.reasons[-1]
 
 
 def test_a_wrong_number_gets_one_repair_then_passes():
     bad = json.loads(good_final()["parts"][0]["text"])
     bad["headline"] = "Denver had snowfall on 31 days."
-    llm = FakeLLM([call("weather_stat", DENVER_ARGS), {"role": "model", "parts": [{"text": "."}]},
-                   final(bad), good_final()])
+    llm = FakeLLM([call("weather_stat", DENVER_ARGS), final(bad), good_final()])
     out, _ = run(llm)
     assert out["grounding"].ok and out["grounding"].repaired
     assert "31" in llm.requests[-1]["contents"][-1]["parts"][0]["text"]
+    assert "31" in out["grounding"].repair_reasons[0]
 
 
 def test_two_failures_fall_back_to_an_answer_built_from_the_facts():
     bad = json.loads(good_final()["parts"][0]["text"])
     bad["headline"] = "Denver had snowfall on 31 days."
-    llm = FakeLLM([call("weather_stat", DENVER_ARGS), {"role": "model", "parts": [{"text": "."}]},
-                   final(bad), final(bad)])
+    llm = FakeLLM([call("weather_stat", DENVER_ARGS), final(bad), final(bad)])
     out, _ = run(llm)
     g, a = out["grounding"], out["answer"]
     assert g.fallback and not g.ok and "31" in g.unmatched_numbers
@@ -288,13 +316,31 @@ def test_two_failures_fall_back_to_an_answer_built_from_the_facts():
 
 def test_bad_tool_arguments_become_a_tool_error_not_an_exception():
     llm = FakeLLM([call("weather_stat", {"place": {"city": "Denver"}, "metric": "snow_inches"}),
-                   {"role": "model", "parts": [{"text": "sorry"}]},
                    final({"answer_type": "clarify", "headline": "Which measure do you mean?",
                           "data": {"summary": "No data was looked up.", "fact_ids": []}})])
     out, _ = run(llm)
     resp = llm.requests[1]["contents"][-1]["parts"][0]["functionResponse"]["response"]
     assert resp["error"] == "invalid arguments" and not out["traces"][0].ok
     assert out["grounding"].ok
+
+
+def test_event_days_only_for_ice_storm_and_inland_flood():
+    bad = ("The high count is driven by hail (8.92 event-days/year over 38 years), inland "
+           "flooding (4.61 event-days/year over 28 years), and strong winds at 4.36 "
+           "event-days per year.")
+    probs = grounding.unit_problems(bad)
+    assert len(probs) == 2 and probs[0].startswith("hail") and probs[1].startswith("strong wind")
+    ok = ("Hail leads at 8.92 events per year, then inland flooding at 4.61 event-days per "
+          "year; Dallas also records 1.23 ice storm event-days a year, or 1.23 event-days of "
+          "ice storms. Ice storm and inland flood are counted in event-days.")
+    assert grounding.unit_problems(ok) == []
+    forward = ("This includes 0.8 days/yr of heavy snow using our 10 cm threshold and 0.786 "
+               "event-days/yr of inland flood, and 0.104 event-days per year from ice storms.")
+    assert grounding.unit_problems(forward) == []  # seen live: was a false positive
+    assert grounding.unit_problems("0.8 heavy snow event-days a year") != []
+    facts = {"t1.f1": fact("t1.f1", 8.92)}
+    g = grounding.check(answer("Hail at 8.92 event-days per year.", ["t1.f1"]), facts, "q")
+    assert any("wrong units" in p for p in g["repair"])
 
 
 def test_estimate_summary_is_labelled_by_code():
@@ -378,7 +424,7 @@ class FailingFinalLLM(FakeLLM):
 
 
 def test_model_failure_after_tools_falls_back_to_the_facts():
-    llm = FailingFinalLLM([call("weather_stat", DENVER_ARGS), {"role": "model", "parts": [{"text": "DONE"}]}])
+    llm = FailingFinalLLM([call("weather_stat", DENVER_ARGS)])
     out, _ = run(llm)
     assert out["grounding"].fallback and "did not answer" in out["grounding"].problems[0]
     assert "26" in out["answer"].data.summary
@@ -389,3 +435,43 @@ def test_model_failure_before_any_tool_is_raised():
     llm = FailingFinalLLM([{"role": "model", "parts": [{"text": "hello"}]}])
     with pytest.raises(GeminiError):
         run(llm)
+
+
+def test_numbers_in_a_fact_unit_are_allowed():
+    facts = {"t1.f1": fact("t1.f1", 3, unit="rank of 31")}
+    g = grounding.check(answer("Springfield would rank 3 of 31.", ["t1.f1"]), facts, "q")
+    assert g["unmatched"] == []
+
+
+class ScriptedGemini:
+    """Gemini client with a fake transport: each attempt waits, then answers."""
+
+    @staticmethod
+    def make(steps, timeouts=None):
+        from app.agent.gemini import Gemini
+
+        class G(Gemini):
+            async def _post(self, payload):
+                delay, status, body = steps.pop(0)
+                await asyncio.sleep(delay)
+                return status, json.dumps(body)
+
+        return G("k", "m", timeouts or {"tools": 0.05, "final": 0.05})
+
+
+OK_BODY = {"candidates": [{"content": {"parts": [{"text": "hi"}]}}], "usageMetadata": {}}
+
+
+def test_a_stalled_call_is_abandoned_and_tried_again():
+    g = ScriptedGemini.make([(1.0, 200, OK_BODY), (0.0, 200, OK_BODY)])
+    content = asyncio.run(g.generate("s", [], tools=[{"name": "x"}]))
+    assert content["parts"][0]["text"] == "hi" and g.calls == 2
+    assert [t["status"] for t in g.trace] == ["timeout", 200]
+
+
+def test_two_stalls_raise_and_both_count_against_the_cap():
+    from app.agent.gemini import GeminiError
+    g = ScriptedGemini.make([(1.0, 200, OK_BODY), (1.0, 200, OK_BODY)])
+    with pytest.raises(GeminiError, match="no answer within"):
+        asyncio.run(g.generate("s", [], schema={"type": "object"}))
+    assert g.calls == 2
