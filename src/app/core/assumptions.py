@@ -11,8 +11,9 @@ inland flood are counted in event-days per year, the other FEMA hazards in event
 
 Periods of record: where FEMA's own EVNTS / AFREQ is the same in every county, that ratio is
 used (inland flood 28 years in all 3,196 counties; hail 38). The Dec 2025 methodology text
-says 26 and 37 for these, which does not match its own data. Tornado and hurricane frequency
-is modelled over an area, so the ratio varies by county and the methodology's figure is used.
+says 26 and 37 for these, which does not match its own data. For tornado and hurricane the
+ratio varies by county (Dallas tornado: 73 / 0.928, about 79 years), so it is not a period of
+record; the methodology text's figure is shown, unconfirmed by the data.
 """
 
 from dataclasses import dataclass
@@ -65,7 +66,8 @@ HAZARDS: tuple[Hazard, ...] = (
            "68 years (FEMA methodology; EVNTS/AFREQ agrees)", 68, 0.75,
            "Judged a little below a heavy snow day: many counted icing days are light."),
     Hazard("HRCN", "Hurricane", "hurricane", "FEMA National Risk Index", "events/yr, county",
-           "172 years Atlantic basin, 74 Pacific (FEMA methodology)", 172, 4.0,
+           "172 years Atlantic basin, 74 Pacific (FEMA methodology text; EVNTS/AFREQ varies "
+           "by county)", 172, 4.0,
            "Judged about four heavy snow days: closures before landfall and a long recovery "
            "of power and roads."),
     Hazard("IFLD", "Inland flood", "flood", "FEMA National Risk Index",
@@ -77,7 +79,8 @@ HAZARDS: tuple[Hazard, ...] = (
            "events/yr, county (modelled by FEMA)", "modelled, no period of record", None, 0.2,
            "Judged a fifth of a heavy snow day: most modelled events are minor tidal flooding."),
     Hazard("TRND", "Tornado", "storm", "FEMA National Risk Index", "events/yr, county",
-           "38 years (FEMA methodology; frequency modelled over an area)", 38, 0.35,
+           "38 years (FEMA methodology text; EVNTS/AFREQ varies by county, Dallas about 79)",
+           38, 0.35,
            "Judged about a third of a heavy snow day: counted tornadoes are mostly brief and "
            "local, with rare severe ones."),
     Hazard("HAIL", "Hail", "storm", "FEMA National Risk Index", "events/yr, county",

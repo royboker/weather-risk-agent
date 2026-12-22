@@ -93,7 +93,7 @@
   - nothing refreshes station_data / last_obs_date yet (needed by the Stage 7 alert)
   - Boise, Springfield and Atlantis are cached in prod, so use a new city for a live demo
 
-## Stage 2: hub scoring in two views. DONE (committed 22 Dec)
+## Stage 2: hub scoring in two views. DONE (commit 4c26b7e; tornado/hurricane record label fix not committed yet)
 - **Change (22 Dec):** the hit-chance model is removed everywhere. Facility data is unknown; only how often each hazard happens in the area is known.
 - **Data view (main):** hazard events per year in the hub's area, a plain sum with no weights.
   - Snow: days with >= 10 cm of snow at the hub's NOAA station, 2016-2025 (complete years only).
@@ -134,7 +134,7 @@
 - **Periods of record (fixed 22 Dec):**
   - Where FEMA's EVNTS / AFREQ is the same in every county, that ratio is used: inland flood 28 (all 3,196 counties; Dallas 129 / 4.607), hail 38.
   - The Dec 2025 methodology text says 26 and 37, which does not match its own data.
-  - Tornado and hurricane are modelled over an area, so the ratio varies; the methodology figures (38, 172) are kept.
+  - For tornado and hurricane the ratio varies by county (Dallas tornado about 79 years), so it is not a period of record; the methodology text's figures (38, 172) are shown as unconfirmed by the data.
   - A test pins 28 and 38 to Dallas's EVNTS / AFREQ.
 - **Investment shortlist (Option B, approved 22 Dec):**
   - The data leads: the 5 hubs with the most events per year (ties at the cut kept). Live: Philadelphia, Kansas City, Dallas, Newark, Chicago.
@@ -147,30 +147,22 @@
   - The score is frozen: complete years 2016-2025 plus static FEMA data cannot change until 2027, so diffing score snapshots would never fire.
   - The alert will use the rolling 365 days to last_obs_date instead (the Q3 answer): heavy-snow days and other NOAA counts against the hub's 2016-2025 baseline, snapshotted after each data refresh.
 
-## Stage 3: agent + API
-- **Tools:**
-  - resolve/load city
-  - rank hubs (both views)
-  - compare
-  - weather stat
-  - explain score
-  - disasters
-  - investment shortlist
-  - Gemini passes the city text; code resolves it.
-- **Loop:** split loop plus guard. Sessions are kept in D1 for follow-ups.
-- **Answer schema:** `data` and `estimate` are separate required fields.
-  - `data`: figures, each with its source and period.
-  - `estimate`: figures, `is_estimate: true` and the basis.
-  - Also `limits`, `unknowns` and `uncertainty`.
-- **Answer order, every time:**
-  1. The data first, with its source.
-  2. The estimate, clearly called an estimate, with what it is based on (our weights per hazard compared with a heavy snow day).
-  3. The relevant limits.
-- **Investment shortlist:** built in Stage 2 (Option B). The agent's tool calls `/api/shortlist` logic and always says the "worth a look" line comes from our estimate.
-- **Detailed design:** `docs/stage3-agent-design.md` (tools, answer schema, system prompt), waiting for review before any code.
-- **Premise checks:**
-  - "Why is Dallas high?": high on counts (3rd: hail, flood days, wind), mid-table on the estimate (13th).
-  - Miami is the reverse: 26th on counts, 18th on the estimate because of hurricanes.
+## Stage 3: agent + API. DESIGN for review (docs/stage3-agent-design.md), no code yet
+- **Flow:** `POST /api/chat` -> tools phase (no schema) -> guard (6 rounds, repeated call) -> final request with the `AgentAnswer` schema and no tools -> code checks -> one repair -> code-built fallback.
+- **Pydantic everywhere:**
+  - tool inputs, from which the Gemini declarations are generated and against which the arguments are validated
+  - the answer Gemini returns (`AgentAnswer`)
+  - the API (`ChatRequest`, `ChatResponse`, `ChatAnswer`)
+  - nested schemas checked against gemini-3.8-flash in the scratchpad (22 Dec): they work
+- **8 tools:**
+  - rank_hubs, place_score, compare_places, weather_stat
+  - area_hazard (new: states and regions; the average county and the highest counties, never totals; chance = 1 - e^(-frequency) only when asked; snow only per city)
+  - investment_shortlist, disaster_history, describe_method
+- **Weather stat:** "days with snowfall" = snowfall > 0, divided by days with a value. Acceptance case: Denver 2025 = 26 of 364 = 7.1%. The 10 cm rule is only for heavy_snow_days.
+- **Facts:** every number is a code-made fact with an id, view (data or estimate), source and period. Gemini cites ids, code fills the values and checks every number in the text, and an estimate fact can never sit in the data block.
+- **Answer:** `data` (required, first) and `estimate` (null when it does not apply), plus code-added sources, basis, limits, unknowns and uncertainty.
+- **Sessions:** D1 migration 0002. The last 6 turns go to Gemini as text plus the places mentioned; numbers are always re-fetched.
+- **Open decisions:** see section 9 of the design doc.
 
 ## Stage 4-8 (unchanged)
 - 4 cloud (one Worker + cron), 5 UI/UX, 6 evals (pytest + agent cases), 7 bonus alerts + voice, 8 README, description, architecture doc and session export.

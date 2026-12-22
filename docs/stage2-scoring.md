@@ -18,10 +18,10 @@ The two views are separate fields in every response (`data`, `estimate`).
 |---|---|---|---|
 | Heavy snow | NOAA GHCN-Daily, hub station | days/yr with >= 10 cm snowfall | 10 years (2016-2025) at one station |
 | Ice storm | FEMA National Risk Index | event-days/yr (49 km grid cell touching the county) | 68 years (FEMA methodology; EVNTS/AFREQ agrees) |
-| Hurricane | FEMA National Risk Index | events/yr, county | 172 years Atlantic basin, 74 Pacific (FEMA methodology) |
+| Hurricane | FEMA National Risk Index | events/yr, county | 172 years Atlantic basin, 74 Pacific (FEMA methodology text; EVNTS/AFREQ varies by county) |
 | Inland flood | FEMA National Risk Index | event-days/yr, anywhere in the county | 28 years (FEMA EVNTS/AFREQ, the same in every county) |
 | Coastal flood | FEMA National Risk Index | events/yr, county (modelled by FEMA) | modelled, no period of record |
-| Tornado | FEMA National Risk Index | events/yr, county | 38 years (FEMA methodology; frequency modelled over an area) |
+| Tornado | FEMA National Risk Index | events/yr, county | 38 years (FEMA methodology text; EVNTS/AFREQ varies by county, Dallas about 79) |
 | Hail | FEMA National Risk Index | events/yr, county | 38 years (FEMA EVNTS/AFREQ) |
 | Strong wind | FEMA National Risk Index | events/yr, county | 38 years (FEMA methodology; EVNTS/AFREQ agrees) |
 
@@ -30,7 +30,7 @@ The two views are separate fields in every response (`data`, `estimate`).
 - Hail: 38 years.
 
 FEMA's December 2025 methodology text says 26 and 37 years for these, which does not match its own data.
-Tornado and hurricane frequency is modelled over an area, so the ratio varies by county; there we use the methodology's figure.
+For tornado and hurricane the ratio varies by county (Dallas tornado: 73 / 0.928, about 79 years), so it is not a period of record. There we show the methodology text's figure (38; 172 Atlantic), which the data does not confirm.
 
 Not counted, so no hazard is counted twice:
 - `WNTW`: FEMA winter weather: replaced by NOAA heavy-snow days at the hub
