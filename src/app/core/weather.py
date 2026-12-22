@@ -19,10 +19,12 @@ class Metric:
     label: str           # plain words for answers
     ours: bool           # True when the threshold is our choice, not a standard
     note: str = ""
+    kind: str = "count"  # count: days meeting the condition; sum: total amount (snow, in cm)
 
 
 METRICS: dict[str, Metric] = {m.name: m for m in (
     Metric("snowfall_days", "snow_mm", ">", 0, "days with snowfall (any snowfall above 0)", False),
+    Metric("total_snowfall", "snow_mm", ">", 0, "total snowfall", False, kind="sum"),
     Metric("heavy_snow_days", "snow_mm", ">=", 100,
            "heavy snow days (10 cm / 4 in or more of snowfall)", True,
            "10 cm is our threshold, the one the hub score uses"),
@@ -48,13 +50,46 @@ STATION_LIMITS = (
 )
 
 
+def _value_sql(m: Metric) -> str:
+    assert m.column in ("snow_mm", "prcp_mm", "tmax_c", "tmin_c", "wsf5_ms")
+    assert m.op in (">", ">=", "<=")
+    if m.kind == "sum":
+        return f"SUM({m.column})"
+    return f"SUM(CASE WHEN {m.column} {m.op} {float(m.threshold)} THEN 1 ELSE 0 END)"
+
+
+def by_year_sql(m: Metric) -> str:
+    """One station, one row per calendar year: (k = year, with_value, hits)."""
+    return (f"SELECT substr(date, 1, 4) AS k, COUNT({m.column}) AS with_value, "
+            f"{_value_sql(m)} AS hits FROM daily_obs WHERE station_id = ? "
+            f"AND date BETWEEN ? AND ? GROUP BY k ORDER BY k")
+
+
+def by_station_sql(m: Metric, n: int) -> str:
+    """n stations, one row each: (k = station id, with_value, hits)."""
+    marks = ", ".join("?" * n)
+    return (f"SELECT station_id AS k, COUNT({m.column}) AS with_value, {_value_sql(m)} AS hits "
+            f"FROM daily_obs WHERE station_id IN ({marks}) AND date BETWEEN ? AND ? "
+            f"GROUP BY k")
+
+
+def amount(m: Metric, hits) -> float | None:
+    """The value to show: days for a count metric, centimetres for total snowfall."""
+    if hits is None:
+        return None
+    return hits / 10.0 if m.kind == "sum" else float(hits)
+
+
+def unit(m: Metric) -> str:
+    return "cm" if m.kind == "sum" else "days"
+
+
 def metric_sql(m: Metric) -> str:
     """Counts for one station and date range. Column, operator and threshold come from the
     fixed METRICS table above, never from the model; station and dates are bound."""
     assert m.column in ("snow_mm", "prcp_mm", "tmax_c", "tmin_c", "wsf5_ms")
     assert m.op in (">", ">=", "<=")
-    return (f"SELECT COUNT({m.column}) AS with_value, "
-            f"SUM(CASE WHEN {m.column} {m.op} {float(m.threshold)} THEN 1 ELSE 0 END) AS hits "
+    return (f"SELECT COUNT({m.column}) AS with_value, {_value_sql(m)} AS hits "
             f"FROM daily_obs WHERE station_id = ? AND date BETWEEN ? AND ?")
 
 

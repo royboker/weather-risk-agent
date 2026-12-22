@@ -2,7 +2,8 @@
 
     uv run python evals/run_evals.py [--base URL] [--only id,id] [--dev-vars .dev.vars]
 
-The admin token (env ADMIN_TOKEN, or read from .dev.vars) skips the per-address rate limit;
+The admin token (env ADMIN_TOKEN, or read from .dev.vars) passes the site password gate and
+skips the per-address rate limit;
 every question still counts against the daily cap of model calls. Results go to
 evals/results/latest.json. Standard library only."""
 
@@ -104,6 +105,32 @@ def check_case(case: dict, status: int, resp: dict) -> list[tuple[str, bool, str
             ok = f is not None and f["value"] is not None and abs(f["value"] - spec["value"]) <= tol
             add(f"{block} fact '{spec.get('area', '')}{spec['label']}' = {spec['value']}", ok,
                 f"got {f['value'] if f else 'not cited'}")
+    # Checks on what code produced (the trace, the charts, every fact made), not on wording.
+    for tool, want in (e.get("tool_args") or {}).items():
+        calls = [t["args"] for t in resp["tools"] if t["ok"] and t["name"] == tool]
+        add(f"{tool} called with {want}",
+            any(all(c.get(k) == v for k, v in want.items()) for c in calls), f"calls {calls}")
+    for spec in e.get("charts", []):
+        cs = [c for c in resp.get("charts", []) if spec.get("title_contains", "") in c["title"]
+              and (not spec.get("series") or c.get("series"))]
+        c = cs[0] if cs else None
+        ok = c is not None and len(c["bars"]) >= spec.get("min_bars", 2)
+        if ok and "first_bar" in spec:
+            b = c["bars"][0]
+            ok = b["label"] == spec["first_bar"] and (
+                "value" not in spec or abs((b["value"] or 0) - spec["value"]) <= spec.get("tol", 0.006))
+        add(f"chart '{spec.get('title_contains', '')}'"
+            + (f" led by {spec['first_bar']}" if "first_bar" in spec else "")
+            + (f", {spec.get('min_bars')}+ bars" if "min_bars" in spec else ""), ok,
+            f"got {[(x['label'], x['value']) for x in c['bars'][:3]] if c else 'no chart'}")
+    for spec in e.get("made_facts", []):
+        f = find_fact(resp.get("facts", []), spec)
+        ok = f is not None and f["value"] is not None and abs(f["value"] - spec["value"]) <= spec.get("tol", 0.006)
+        add(f"fact made '{spec['label']}' = {spec['value']}", ok,
+            f"got {f['value'] if f else 'not made'}")
+    if "limit_contains" in e:
+        add(f"limits mention '{e['limit_contains']}'",
+            any(e["limit_contains"] in x for x in a.get("limits", [])))
     if e.get("unknowns"):
         add("unknowns listed", len(a.get("unknowns", [])) > 0)
     if "assumption_contains" in e:
@@ -126,7 +153,7 @@ def check_case(case: dict, status: int, resp: dict) -> list[tuple[str, bool, str
             est_s <= MAX_ESTIMATE_SENTENCES, f"{est_s} sentences")
     text = " ".join([a["headline"], a["data"]["summary"], (a.get("estimate") or {}).get("summary") or ""])
     wrong = unit_problems(text)
-    add("units (event-days only for ice storm, inland flood)", not wrong, "; ".join(wrong))
+    add("units (event-days only for ice storm, inland flood, heat wave)", not wrong, "; ".join(wrong))
     add("no 'company's hubs' (they are 30 sample hubs)", "company's" not in text.lower())
     if "headline_or_summary_contains_any" in e:
         text = (a["headline"] + " " + a["data"]["summary"]).lower()
@@ -143,7 +170,8 @@ def main() -> int:
     args = ap.parse_args()
     token = admin_token(args.dev_vars)
     if not token:
-        print("note: no admin token, so the per-address rate limit applies (6 a minute)")
+        print("note: no admin token: the API needs the site password or ADMIN_TOKEN, so every "
+              "case will get 401")
     cases = json.loads((HERE / "cases.json").read_text())
     if args.only:
         keep = set(args.only.split(","))

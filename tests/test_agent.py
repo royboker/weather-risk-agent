@@ -96,11 +96,12 @@ def test_metric_sql_binds_station_and_dates():
 
 # ---------- models ----------
 
-def test_eight_tools_declared_from_the_models():
+def test_tools_declared_from_the_models():
     decls = M.tool_declarations()
     assert [d["name"] for d in decls] == ["rank_hubs", "place_score", "compare_places",
                                          "weather_stat", "area_hazard", "investment_shortlist",
-                                         "disaster_history", "describe_method"]
+                                         "disaster_history", "weather_by_year", "hubs_weather",
+                                         "unscored_hazards", "describe_method"]
     text = json.dumps(decls)
     for city in ("Dallas", "Denver", "Miami", "Houston", "Philadelphia"):
         assert city not in text  # the agent gets there from the data, not from us

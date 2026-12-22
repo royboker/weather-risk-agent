@@ -85,12 +85,14 @@ def _place(loc: dict) -> dict:
 
 
 async def rank_hubs(db, region: str | None = None, groups=None, sort: str = "data",
-                    with_sensitivity: bool = True, with_components: bool = False) -> dict:
+                    with_sensitivity: bool = True, with_components: bool = False,
+                    hazards: tuple[str, ...] | None = None) -> dict:
     """Hub table in both views, listed in the order of `sort`. Ranks are among the hubs
-    returned (the region, if given)."""
+    returned (the region, if given). `hazards` (codes) overrides `groups`, e.g. ("TRND",) to
+    rank by tornadoes alone."""
     if sort not in scoring.VIEWS:
         raise ValueError(f"unknown sort '{sort}'; use data or estimate")
-    hazards = scoring.group_hazards(groups)
+    hazards = hazards or scoring.group_hazards(groups)
     locs = await hubs(db, region)
     inputs = await load_inputs(db, locs)
     results = {l["id"]: scoring.score(*inputs[l["id"]], hazards=hazards) for l in locs}

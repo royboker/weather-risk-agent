@@ -207,6 +207,7 @@ function Notes({ r }: { r: ChatResponse }) {
 
 const ERROR_TITLE: Record<string, string> = {
   rate_limited: "Too many questions in a minute",
+  login_required: "Your sign-in has expired",
   daily_cap: "Today's question limit is reached",
   model_unavailable: "The language model isn't answering",
   network: "The server can't be reached",

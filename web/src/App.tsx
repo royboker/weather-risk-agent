@@ -1,7 +1,8 @@
-import { useRef, useState } from "react";
-import { streamChat } from "./api";
+import { useEffect, useRef, useState } from "react";
+import { checkSession, logout, streamChat } from "./api";
 import { AnswerTurn, type Turn } from "./components/AnswerTurn";
 import { Composer } from "./components/Composer";
+import { Login } from "./components/Login";
 import type { Step } from "./components/Steps";
 import { STAGE_LABEL, toolLabel } from "./format";
 import type { StreamEvent } from "./types";
@@ -50,6 +51,10 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const session = useRef<string | null>(null);
   const input = useRef<HTMLTextAreaElement | null>(null);
+  // Nothing is drawn until the server says whether the site cookie is valid: no flash of the chat.
+  const [access, setAccess] = useState<"checking" | "in" | "out" | "error">("checking");
+
+  useEffect(() => { checkSession().then(setAccess); }, []);
 
   async function ask(question: string) {
     const q = question.trim();
@@ -62,6 +67,7 @@ export default function App() {
     requestAnimationFrame(() =>
       document.getElementById(id)?.scrollIntoView({ behavior: reducedMotion() ? "auto" : "smooth", block: "start" }));
     await streamChat(q, session.current, (e) => {
+      if (e.type === "error" && e.error === "login_required") setAccess("out");
       if (e.type === "session") session.current = e.session_id;
       if (e.type === "answer") session.current = e.response.session_id;
       setTurns((ts) => ts.map((t) => {
@@ -71,6 +77,13 @@ export default function App() {
       }));
     });
     setBusy(false);
+  }
+
+  async function signOut() {
+    await logout();
+    setTurns([]);
+    session.current = null;
+    setAccess("out");
   }
 
   function reset() {
@@ -90,16 +103,33 @@ export default function App() {
             </svg>
             <span className="font-semibold">Hub weather risk</span>
           </div>
-          <nav className="flex items-center gap-4 text-[14px]">
-            {turns.length > 0 && (
-              <button type="button" onClick={reset} disabled={busy} className="text-muted hover:text-ink disabled:opacity-50">
-                New conversation
+          {access === "in" && (
+            <nav className="flex items-center gap-4 text-[14px]">
+              {turns.length > 0 && (
+                <button type="button" onClick={reset} disabled={busy} className="text-muted hover:text-ink disabled:opacity-50">
+                  New conversation
+                </button>
+              )}
+              <button type="button" onClick={signOut} disabled={busy} className="text-muted hover:text-ink disabled:opacity-50">
+                Sign out
               </button>
-            )}
-          </nav>
+            </nav>
+          )}
         </div>
       </header>
 
+      {access === "out" && <Login onSignedIn={() => setAccess("in")} />}
+      {access === "error" && (
+        <main className="mx-auto max-w-[420px] px-4 pt-16 sm:pt-24" role="alert">
+          <h1 className="text-[22px] font-semibold">The server can't be reached</h1>
+          <p className="mt-2 text-muted">Check your internet connection, then try again.</p>
+          <button type="button" onClick={() => { setAccess("checking"); checkSession().then(setAccess); }}
+                  className="mt-4 h-11 rounded-md bg-data px-4 text-[15px] font-medium text-white hover:bg-data/90">
+            Try again
+          </button>
+        </main>
+      )}
+      {access === "in" && (<>
       <main className="mx-auto max-w-[1200px] px-4 sm:px-6">
         {turns.length === 0 ? (
           <section className="mx-auto max-w-[760px] pt-7 pb-8 sm:pt-20">
@@ -126,6 +156,7 @@ export default function App() {
       </main>
 
       <Composer value={draft} onChange={setDraft} onSubmit={() => ask(draft)} busy={busy} inputRef={input} />
+      </>)}
     </div>
   );
 }

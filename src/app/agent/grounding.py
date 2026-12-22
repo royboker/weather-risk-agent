@@ -33,9 +33,10 @@ REMOVED_TERMS = ("disruption days", "disruption-days", "days of disruption", "p_
                  "chance of being hit")
 
 
-# Only these two FEMA hazards are counted in event-days; the others are events, snow is days.
-EVENT_DAY_HAZARDS = {"ice storm", "inland flood"}
-_HAZARD = re.compile(r"\b(ice[- ]storms?|inland[- ]flood(?:s|ing)?|coastal[- ]flood(?:s|ing)?|"
+# These FEMA hazards are counted in event-days (heat wave is shown only when asked, never
+# scored); the others are events, snow is days.
+EVENT_DAY_HAZARDS = {"ice storm", "inland flood", "heat wave"}
+_HAZARD = re.compile(r"\b(heat[- ]waves?|ice[- ]storms?|inland[- ]flood(?:s|ing)?|coastal[- ]flood(?:s|ing)?|"
                      r"flood(?:s|ing)?|hail(?:storms?)?|strong[- ]winds?|winds?|tornado(?:e?s)?|"
                      r"hurricanes?|heavy[- ]snow|snow(?:fall)?)\b")
 # "counted in events rather than event-days": the unit is being contrasted, not used
@@ -52,7 +53,8 @@ _CLAUSE_END = re.compile(r"[,;:]|(?<!\bvs)(?<!\bv)(?<!\be\.g)(?<!\bi\.e)(?<!\bap
 
 def _hazard_name(token: str) -> str:
     t = token.replace("-", " ")
-    for prefix, name in (("ice storm", "ice storm"), ("inland flood", "inland flood"),
+    for prefix, name in (("heat wave", "heat wave"), ("ice storm", "ice storm"),
+                         ("inland flood", "inland flood"),
                          ("coastal flood", "coastal flood"), ("flood", "inland flood"),
                          ("hail", "hail"),
                          ("tornado", "tornado"), ("hurricane", "hurricane")):
@@ -86,7 +88,7 @@ def unit_problems(text: str) -> list[str]:
         if h and _hazard_name(h.group(0)) not in EVENT_DAY_HAZARDS:
             name = _hazard_name(h.group(0))
             msg = (f"{name} is counted in {'days' if name == 'heavy snow' else 'events'}, not "
-                   "event-days (only ice storm and inland flood are event-days)")
+                   "event-days (only ice storm, inland flood and heat wave are event-days)")
             if msg not in out:
                 out.append(msg)
     return out
@@ -126,7 +128,8 @@ def _matches(x: float, decimals: int, allowed: set[float]) -> bool:
 
 def allowed_numbers(facts: dict[str, Fact], question: str,
                     extra: set[float] = frozenset()) -> set[float]:
-    allowed = {f.value for f in facts.values() if f.value is not None} | set(extra)
+    # Numbers in text carry no sign ("fell by 3.6"), so a change of -3.6 allows 3.6.
+    allowed = {abs(f.value) for f in facts.values() if f.value is not None} | set(extra)
     # numbers in a fact's own unit, label and note, all written by code: the 31 in "rank of
     # 31" (30 hubs + a non-hub place), the 5 in "5-second gust", the 87% station coverage
     allowed |= {v for f in facts.values() for part in (f.unit, f.label, f.note or "")

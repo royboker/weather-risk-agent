@@ -9,7 +9,7 @@ GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:ge
 # A call that takes longer than this is abandoned and tried once more, to cut off stalls (one
 # tool call took 52 s). Measured: tool choice 1.4-10 s; final answer 3-30 s when Gemini is
 # busy, so its limit is higher (at 30 s a slow but normal final answer was cut off).
-TIMEOUT_S = {"tools": 15.0, "final": 45.0}
+TIMEOUT_S = {"tools": 25.0, "final": 45.0}  # tools was 15 s: Gemini took 14-15 s at times on 22 Dec
 
 
 class GeminiError(Exception):

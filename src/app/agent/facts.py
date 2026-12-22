@@ -7,6 +7,7 @@ from app.agent.models import Chart, ChartBar, Fact
 
 DECIMALS = {"events/yr": 2, "event-days/yr": 2, "days/yr": 2, "events or event-days/yr": 2,
             "heavy-snow-day equivalents/yr": 2, "%": 1, "percentage points": 1, "times": 2,
+            "cm": 1, "cm/yr": 1,
             "weight": 2}
 
 
@@ -28,6 +29,8 @@ def display(value: float | None, unit: str) -> float | None:
         return _half_up(value, 0)
     if unit in PER_YEAR and abs(value) < 1:
         return _half_up(value, 3)  # small frequencies keep three decimals (0.525, not 0.52)
+    if unit == "%" and 0 < abs(value) < 0.1:
+        return _half_up(value, 3)  # tiny chances (a wildfire's 0.049 %) don't round to 0
     return _half_up(value, DECIMALS.get(unit, 2))
 
 
@@ -55,14 +58,16 @@ class FactBook:
         self.facts[fid] = fact
         return for_model(fact)
 
-    def chart(self, title: str, view: str, unit: str, bars: list[tuple]) -> str | None:
+    def chart(self, title: str, view: str, unit: str, bars: list[tuple],
+              series: bool = False) -> str | None:
         """bars: (label, fact dict from add(), group or None, rank or None). Values come from
         the facts, so the chart always matches the table. Fewer than two bars is not a chart.
         Returns the chart id, or None when nothing was drawn."""
         if len(bars) < 2:
             return None
         seen = {(b.label, b.value, b.unit) for c in self.charts if c.view == view for b in c.bars}
-        if all((label, fact["value"], fact["unit"]) in seen for label, fact, *_ in bars):
+        if not series and all((label, fact["value"], fact["unit"]) in seen
+                              for label, fact, *_ in bars):
             return None  # every bar is already drawn (e.g. the shortlist after the ranking)
         out = []
         for label, fact, *rest in bars:
@@ -74,7 +79,8 @@ class FactBook:
                                 rank=rest[1] if len(rest) > 1 else None))
         self._chart_n += 1
         cid = f"c{self._chart_n}"
-        self.charts.append(Chart(id=cid, title=title, view=view, unit=unit, bars=out))
+        self.charts.append(Chart(id=cid, title=title, view=view, unit=unit, bars=out,
+                                 series=series))
         return cid
 
     def drop(self, ids: list[str]) -> None:

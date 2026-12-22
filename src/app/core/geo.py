@@ -87,10 +87,15 @@ def pick_place(results: list[dict], city: str, state: str | None = None) -> tupl
     for r in results:
         if not str(r.get("feature_code", "")).startswith("PPL"):
             continue
-        if normalize_name(r.get("name", "")) != want:
-            continue
         r_abbr = state_abbr(r.get("admin1"))
         if r_abbr is None:  # territories and non-states are out of scope
+            continue
+        name = normalize_name(r.get("name", ""))
+        if name.endswith(" " + r_abbr.lower()):  # "Washington D.C." is Washington, DC
+            name = name[: -len(r_abbr) - 1]
+            r = {**r, "name": re.sub(rf"[\s,]+{r_abbr[0]}\.?\s*{r_abbr[1]}\.?$", "", r["name"],
+                                     flags=re.I)}
+        if want not in (name, f"{name} {r_abbr.lower()}"):
             continue
         key = (normalize_name(r["name"]), r_abbr)
         if key in seen:

@@ -9,8 +9,9 @@ from datetime import datetime, timezone
 
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
+from app import auth
 from app.agent import limits, sessions
 from app.agent.gemini import Gemini, GeminiError
 from app.agent.loop import run_turn
@@ -22,6 +23,30 @@ from app.services.d1 import D1
 from app.services.loader import DataUnavailable, Loader, LocationNotFound, _decode
 
 app = FastAPI(title="Weather Risk Agent")
+
+
+class LoginGate:
+    """Every /api route needs the site cookie or the admin token; only /api/login is open.
+    Plain ASGI, in front of routing: unknown /api paths and the stream answer 401 too, a
+    streamed answer is passed through untouched, and a stranger never reaches the rate limit
+    or the daily cap on model calls."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        path = scope.get("path", "")
+        if (scope["type"] == "http" and (path == "/api" or path.startswith("/api/"))
+                and path not in auth.OPEN_PATHS):
+            headers = {k.decode("latin-1").lower(): v.decode("latin-1")
+                       for k, v in scope.get("headers", [])}
+            if not auth.allowed(scope.get("env"), headers):
+                await JSONResponse(auth.LOGIN_REQUIRED, status_code=401)(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
+app.add_middleware(LoginGate)
 
 
 def _db(request: Request) -> D1:
@@ -43,6 +68,45 @@ def _require_admin(request: Request, token: str | None) -> None:
 
 @app.get("/api/health")
 async def health():
+    return {"ok": True}
+
+
+# ---------- site password ----------
+
+class LoginRequest(BaseModel):
+    password: str = Field(min_length=1, max_length=200)
+
+
+@app.post("/api/login")
+async def login(request: Request, body: LoginRequest):
+    """The shared password. Wrong attempts are limited per address (checked before the
+    password); the right one sets a signed cookie for 7 days."""
+    env, db = request.scope["env"], _db(request)
+    if not auth.configured(env):
+        return JSONResponse({"error": "not_configured",
+                             "message": "The site password has not been set yet."}, 503)
+    key, hour = auth.address_key(request.headers), auth.hour_now()
+    if await auth.wrong_count(db, key, hour) >= auth.MAX_WRONG_PER_HOUR:
+        wait = auth.seconds_to_next_hour()
+        return JSONResponse({"error": "too_many_attempts", "retry_after_s": wait,
+                             "message": "Too many wrong passwords from this address. Try again "
+                                        f"in about {max(1, round(wait / 60))} minutes."},
+                            429, headers={"Retry-After": str(wait)})
+    if not auth.password_ok(env, body.password):
+        await auth.note_wrong(db, key, hour)
+        return JSONResponse({"error": "wrong_password",
+                             "message": "That password isn't right."}, 401)
+    return Response(status_code=204, headers={"set-cookie": auth.make_cookie(env)})
+
+
+@app.post("/api/logout")
+async def logout():
+    return Response(status_code=204, headers={"set-cookie": auth.clear_cookie()})
+
+
+@app.get("/api/session")
+async def session_check():
+    """200 when signed in (the gate already checked); the UI calls it on load."""
     return {"ok": True}
 
 

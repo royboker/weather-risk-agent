@@ -61,7 +61,8 @@ const GROUPS = (g: unknown): string =>
 export function toolLabel(name: string, args: Record<string, unknown>): string {
   switch (name) {
     case "rank_hubs":
-      return `Ranking the ${args.region ? `${args.region} ` : ""}sample hubs${GROUPS(args.hazard_groups)}`;
+      return `Ranking the ${args.region ? `${args.region} ` : ""}sample hubs${
+        typeof args.hazard === "string" ? ` by ${args.hazard.replace("_", " ")}` : GROUPS(args.hazard_groups)}`;
     case "place_score":
       return `Scoring ${PLACE(args.place)}${GROUPS(args.hazard_groups)}`;
     case "compare_places":
@@ -76,6 +77,12 @@ export function toolLabel(name: string, args: Record<string, unknown>): string {
       return "Building the investment shortlist";
     case "disaster_history":
       return `Loading FEMA disaster declarations for ${PLACE(args.place)}`;
+    case "weather_by_year":
+      return `Counting each year at the weather station for ${PLACE(args.place)}`;
+    case "hubs_weather":
+      return `Ranking the sample hubs by ${String(args.metric ?? "weather").replaceAll("_", " ")} in ${args.year ?? "one year"}`;
+    case "unscored_hazards":
+      return `Loading FEMA heat wave and wildfire figures for ${PLACE(args.place)}`;
     case "describe_method":
       return "Reading how the scores are made";
     default:

@@ -3,3 +3,7 @@
 GEMINI_API_KEY=
 # Protects /api/admin/* (loading cities, stats). Any long random string: openssl rand -hex 24
 ADMIN_TOKEN=
+# The site password (one shared password, no accounts). Any value for local runs; this one is
+# for local testing only. In production it is a Worker secret, typed by the owner:
+#   npx wrangler secret put SITE_PASSWORD
+SITE_PASSWORD=local-test-only

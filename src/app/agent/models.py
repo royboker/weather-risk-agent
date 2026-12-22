@@ -17,10 +17,10 @@ StateCode = Literal["AL", "AK", "AZ", "AR", "CA", "CO", "CT", "DE", "DC", "FL", 
 AreaRegion = Literal["northeast", "midwest", "south", "west", "new_england", "middle_atlantic",
                      "east_north_central", "west_north_central", "south_atlantic",
                      "east_south_central", "west_south_central", "mountain", "pacific",
-                     "eastern_us", "gulf_coast", "contiguous_us"]
+                     "eastern_us", "gulf_coast", "east_coast", "contiguous_us"]
 AreaHazardName = Literal["tornado", "hurricane", "inland_flood", "coastal_flood", "hail",
                          "strong_wind", "ice_storm", "heavy_snow"]
-WeatherMetric = Literal["snowfall_days", "heavy_snow_days", "precipitation_days",
+WeatherMetric = Literal["snowfall_days", "total_snowfall", "heavy_snow_days", "precipitation_days",
                         "heavy_rain_days", "freezing_days", "extreme_heat_days", "high_wind_days"]
 Period = Literal["last_year", "year_to_date", "calendar_year", "date_range", "scoring_window"]
 
@@ -42,6 +42,10 @@ class RankHubs(BaseModel):
     sort: Literal["data", "estimate"] = Field(
         "data", description="List order: data (yearly event counts), or estimate (our severity "
         "weights) only when the user asks about severity")
+    hazard: AreaHazardName | None = Field(
+        None, description="Rank by this ONE hazard only, over all hubs (e.g. 'which hub has "
+        "the most tornadoes' = tornado). Use it whenever the question names a single hazard; "
+        "never rank by its group and pick from the list.")
     limit: int = Field(10, ge=1, le=30, description="How many hubs to return")
 
 
@@ -64,7 +68,7 @@ class ComparePlaces(BaseModel):
 class WeatherStat(BaseModel):
     place: Place
     metric: WeatherMetric = Field(description="snowfall_days = any snowfall above 0; "
-                                  "heavy_snow_days = 10 cm or more")
+                                  "heavy_snow_days = 10 cm or more; total_snowfall = cm")
     period: Period = Field("last_year", description="last_year = the previous calendar year; "
                            "calendar_year needs year; date_range needs start_date and end_date")
     year: int | None = Field(None, ge=2016, le=2026)
@@ -84,7 +88,8 @@ class AreaSpec(BaseModel):
     states: list[StateCode] = Field(default_factory=list, max_length=51,
                                     description="US state codes; leave empty when using region")
     region: AreaRegion | None = Field(None, description="A named region; leave empty when "
-                                      "giving states. eastern_us = Northeast + South Atlantic")
+                                      "giving states. eastern_us = Northeast + South Atlantic; gulf_coast and "
+                                      "east_coast use coastal counties only")
 
     @model_validator(mode="after")
     def _one_of(self):
@@ -113,6 +118,27 @@ class DisasterHistory(BaseModel):
     since_year: int = Field(2000, ge=2000, le=2026)
 
 
+class WeatherByYear(BaseModel):
+    place: Place
+    metrics: list[WeatherMetric] = Field(min_length=1, max_length=3, description=(
+        "For 'did the risk go up': heavy_snow_days (the yearly part of the score), plus "
+        "heavy_rain_days and high_wind_days. total_snowfall is in cm."))
+    start_year: int = Field(2016, ge=2016, le=2025)
+    end_year: int | None = Field(None, ge=2016, le=2026,
+                                 description="Default: the last complete year")
+
+
+class HubsWeather(BaseModel):
+    metric: WeatherMetric
+    year: int = Field(ge=2016, le=2026)
+    region: HubRegion | None = None
+    limit: int = Field(10, ge=1, le=30)
+
+
+class UnscoredHazards(BaseModel):
+    place: Place
+
+
 class DescribeMethod(BaseModel):
     topic: Literal["overview", "sources", "weights", "limits", "unknowns"] = "overview"
 
@@ -136,6 +162,13 @@ TOOL_DESCRIPTIONS = {
                              "line from our estimate, and what the data cannot tell."),
     "disaster_history": (DisasterHistory, "Federal disaster declarations (OpenFEMA) for a "
                          "city's county since a year, by type, with the latest ones."),
+    "weather_by_year": (WeatherByYear, "One weather measure at a city's NOAA station, year by "
+                        "year (2016 on), with the average of the first and second half and the "
+                        "change, for questions about trends or 'the last 10 years'."),
+    "hubs_weather": (HubsWeather, "Rank the 30 sample hubs by one weather measure in one year "
+                     "at their NOAA stations (e.g. most total snowfall in 2024)."),
+    "unscored_hazards": (UnscoredHazards, "Heat waves and wildfires in a city's county, from "
+                         "FEMA. They are NOT part of the score: say so whenever you give them."),
     "describe_method": (DescribeMethod, "How the scores are built: sources, our weights, "
                         "limits and unknowns."),
 }
@@ -178,6 +211,7 @@ class Chart(BaseModel):
     view: Literal["data", "estimate"]
     unit: str
     bars: list[ChartBar]
+    series: bool = False  # years in order: every bar drawn, zeros included
 
 
 # ---------- what Gemini returns (responseJsonSchema) ----------

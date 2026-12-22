@@ -2,6 +2,7 @@
 one repair -> code-built fallback. The model client and the toolbox are passed in, so this
 module runs in tests without the Workers runtime."""
 
+import re
 import json
 import time
 
@@ -29,7 +30,9 @@ DATA_SHORT_REASON = ("The agent wanted more data than it could fetch in one ques
 TOOL_TO_TYPE = {"rank_hubs": "ranking", "place_score": "explanation",
                 "compare_places": "comparison", "weather_stat": "weather_stat",
                 "area_hazard": "area", "investment_shortlist": "shortlist",
-                "disaster_history": "disasters", "describe_method": "method"}
+                "disaster_history": "disasters", "describe_method": "method",
+                "unscored_hazards": "explanation", "weather_by_year": "weather_stat",
+                "hubs_weather": "ranking"}
 
 
 def _text(content: dict) -> str:
@@ -81,16 +84,47 @@ def build_answer(ans: AgentAnswer, g: dict, toolbox) -> ChatAnswer:
         data=DataSection(summary=ans.data.summary, facts=g["data_facts"],
                          sources=list(dict.fromkeys(f.source for f in g["data_facts"]))),
         estimate=est,
-        assumptions=list(dict.fromkeys(ans.assumptions + notes.assumptions)),
+        assumptions=merge_assumptions(ans.assumptions, notes.assumptions),
         limits=limits, unknowns=unknowns, data_coverage=_coverage(toolbox),
         hub_note=_hub_note(toolbox), follow_ups=g.get("follow_ups", ans.follow_ups)[:3])
 
 
+_WORD = re.compile(r"[a-z0-9]+")
+_STOP = {"the", "and", "for", "with", "that", "this", "are", "was", "from", "our", "its", "not",
+         "all", "any", "one", "has", "have", "which", "per", "than", "into", "only"}
+_PLACE_CHOICE = re.compile(r"\b(refers? to|read as|assum|interpret|taken as|understood as|"
+                           r"means?\b)", re.I)
+
+
+def _words(text: str) -> set[str]:
+    return {w for w in _WORD.findall(text.lower()) if len(w) > 2 and w not in _STOP}
+
+
+def merge_assumptions(model: list[str], code: list[str]) -> list[str]:
+    """Code's assumptions are kept as written. One of the model's is dropped when it repeats
+    one of them (most of its words are in it), or restates a place choice that code already
+    noted ("Springfield refers to Springfield, MO" next to "'Springfield' read as ...")."""
+    code = list(dict.fromkeys(code))
+    code_words = [_words(c) for c in code]
+    chosen = [m.group(1).lower() for c in code for m in [re.match(r"'([^']+)' read as", c)] if m]
+    kept = []
+    for a in dict.fromkeys(model):
+        w = _words(a)
+        if not w or any(len(w & cw) >= 0.6 * len(w) for cw in code_words):
+            continue
+        if _PLACE_CHOICE.search(a) and any(city in a.lower() for city in chosen):
+            continue
+        kept.append(a)
+    return kept + code
+
+
 def fallback_answer(toolbox, reason: str) -> ChatAnswer:
     """Built by code from the facts when the model's answer can't be checked."""
-    facts = list(toolbox.facts.facts.values())
+    # main facts first (a trend's averages before its years), and only those in the text
+    facts = sorted(toolbox.facts.facts.values(), key=lambda f: not f.main)
     data = [f for f in facts if f.view == "data"][:12]
     est = [f for f in facts if f.view == "estimate"][:8]
+    said = [f for f in data if f.main][:5] or data[:5]
     kind = TOOL_TO_TYPE.get(toolbox.used[-1], "explanation") if toolbox.used else "clarify"
     notes = toolbox.notes
     return ChatAnswer(
@@ -98,9 +132,9 @@ def fallback_answer(toolbox, reason: str) -> ChatAnswer:
         headline=("The answer could not be checked against the data, so here are the figures "
                   "the tools returned." if data else
                   "I could not answer this from the data. Try naming a US city, state or hub."),
-        data=DataSection(summary="; ".join(_fmt(f) for f in data) or "No data was returned.",
+        data=DataSection(summary="; ".join(_fmt(f) for f in said) or "No data was returned.",
                          facts=data, sources=list(dict.fromkeys(f.source for f in data))),
-        estimate=(EstimateSection(summary="Our estimate: " + "; ".join(_fmt(f) for f in est),
+        estimate=(EstimateSection(summary="Our estimate: " + "; ".join(_fmt(f) for f in est[:3]),
                                   basis=ESTIMATE_VIEW["basis"], facts=est,
                                   uncertainty=[ESTIMATE_UNCERTAINTY] + notes.estimate_notes)
                   if est else None),

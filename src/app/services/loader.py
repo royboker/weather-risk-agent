@@ -8,6 +8,7 @@ ensure_location(city, state):
   OpenFEMA for the county -> write the location row LAST (a failed load is never a cache hit)
 """
 
+import difflib
 import json
 import time
 from datetime import date, datetime, timezone
@@ -177,8 +178,21 @@ class Loader:
         place, alternatives = pick_place(results, city, abbr)
         if not place:
             where = f", {abbr}" if abbr else ""
-            raise LocationNotFound(f"No US city named '{city}{where}' was found")
+            hint = await self._suggest(city, abbr)
+            raise LocationNotFound(f"No US city named '{city}{where}' was found"
+                                   + (f". Did you mean {hint}?" if hint else ""))
         return place, alternatives
+
+    async def _suggest(self, city: str, abbr: str | None) -> str | None:
+        """The closest name among places already loaded (the hubs and the largest cities),
+        for a typo such as 'Philadelpia'. Only a suggestion: nothing is loaded from it."""
+        rows = await self.db.all("SELECT DISTINCT city, state FROM locations")
+        names = {}
+        for r in rows:
+            if not abbr or r["state"] == abbr:
+                names.setdefault(normalize_name(r["city"]), f"{r['city']}, {r['state']}")
+        best = difflib.get_close_matches(normalize_name(city), list(names), n=1, cutoff=0.8)
+        return names[best[0]] if best else None
 
     async def _county(self, lat: float, lon: float) -> tuple[str | None, str | None]:
         """County FIPS for a point. FEMA's NRI layer first; the Census geocoder as fallback

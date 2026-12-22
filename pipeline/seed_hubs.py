@@ -1,4 +1,4 @@
-"""Load the 30 company hubs through the Worker's own loader (the same code path the agent
+"""Load the 30 sample hubs (chosen by us: the brief has no hub list) through the Worker's own loader (the same code path the agent
 uses at question time), one at a time, then check that every county joins to FEMA NRI.
 
     uv run python pipeline/seed_hubs.py --url https://weather-risk-agent.<you>.workers.dev

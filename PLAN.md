@@ -190,5 +190,18 @@
 - Tested in Chrome on the deployed site: desktop (four questions, a typed follow-up, filters, keyboard focus, no console errors) and a 390 px frame (the window resize had no effect): the investment question, the ranking, a real 429, and stubbed model, dropped-stream, network and fallback cases. Evals 11/11 twice on the new server code.
 - Build: `public/` is not in git. `sh scripts/build-ui.sh` builds it (npm ci the first time, then vite), and wrangler runs it before every dev run and deploy. Checked from a fresh clone.
 
+## Password page (22 Dec)
+- One shared site password, no accounts, kept as the Cloudflare secret SITE_PASSWORD (set by the user, never in code, docs or chat). Checked on the server before routing: every /api route needs the signed cookie (HMAC, HttpOnly, Secure, SameSite=Strict, 7 days) or the admin token; only /api/login is open. Constant-time compare; 10 wrong tries per address per hour (D1 table login_failures). A new password signs everyone out. With no password set, login says so and the API stays closed. Test: every route returns 401 without login.
+
+## Review fixes (22 Dec)
+- One hazard ranks every hub by that hazard alone ("highest tornado frequency" -> Houston 1.61, Chicago 1.04); before, the agent picked from the storm-group ranking. No estimate chart for one hazard: one weight can't reorder the hubs.
+- Heat waves and wildfires: stored from FEMA (HWAV, WFIR) but not in the score: heat rarely closes a hub, and wildfire is a yearly burn chance, not a count. A limit says so on every hub answer; asked about, the agent shows FEMA's numbers marked "not in the score" (Dallas: 19.11 heat wave event-days a year).
+- Trends: a year-by-year tool (2016-2025) with a chart of every year, the averages of the two halves and the change; incomplete years are shown but left out of the averages; a limit says ten years is short and that FEMA has no yearly values.
+- Rank the hubs by one weather measure in one year, and total snowfall in cm (2024: Denver 146.3 cm).
+- Gulf Coast and East Coast use coastal counties only: FEMA coastal flooding at least once a year (shore and tidal counties are above 1.6, inland ones near 0.01), with Florida split between its coasts. The answer says so.
+- "Washington" is Washington, DC (the geocoder calls it "Washington D.C."; a stale cache row for Utah was removed). 100 of the 100 largest cities resolve to the right state, and they are loaded ahead of time (pipeline/preload_cities.py).
+- A typo gets "Did you mean Philadelphia, PA?" from the places already loaded. Disaster answers name the events (one row per storm). A city measured at a station named for another town says so (Phoenix: Scottsdale airport, 23 km). The model's assumptions that repeat code's are dropped. A fall written without its sign ("down 3.6") passes the number check.
+- Evals: 17 cases (6 new, checked on code output: tool arguments, charts, facts made, limits), 17/17 live.
+
 ## Stage 4-8 (unchanged)
 - 4 cloud (one Worker + cron), 5 UI/UX (must show the facts table from code beside the text, and a real loading state), 6 evals (pytest + agent cases), 7 bonus alerts + voice, 8 README, description, architecture doc and session export.

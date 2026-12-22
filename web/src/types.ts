@@ -14,7 +14,7 @@ export interface Fact {
 }
 
 export interface ChartBar { label: string; value: number | null; unit: string; fact_id: string; group?: string | null; rank?: number | null }
-export interface Chart { id: string; title: string; view: View; unit: string; bars: ChartBar[] }
+export interface Chart { id: string; title: string; view: View; unit: string; bars: ChartBar[]; series?: boolean }
 
 export interface ToolTrace { name: string; args: Record<string, unknown>; ok: boolean; ms: number; error?: string | null }
 

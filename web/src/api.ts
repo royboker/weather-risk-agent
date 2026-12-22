@@ -1,5 +1,40 @@
 import type { ApiError, StreamEvent } from "./types";
 
+/** "in" when the site cookie is valid, "out" when the server asks for the password. */
+export async function checkSession(): Promise<"in" | "out" | "error"> {
+  try {
+    const r = await fetch("/api/session");
+    return r.ok ? "in" : r.status === 401 ? "out" : "error";
+  } catch {
+    return "error";
+  }
+}
+
+/** Send the shared password. On success the server sets an HttpOnly cookie; the password is
+ *  never stored by the page. Returns null on success, or the message to show. */
+export async function login(password: string): Promise<string | null> {
+  let r: Response;
+  try {
+    r = await fetch("/api/login", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ password }),
+    });
+  } catch {
+    return "The server can't be reached. Check your internet connection and try again.";
+  }
+  if (r.ok) return null;
+  try {
+    const body = await r.json();
+    if (typeof body.message === "string") return body.message;
+  } catch { /* not JSON */ }
+  return `The server answered with HTTP ${r.status}.`;
+}
+
+export async function logout(): Promise<void> {
+  try { await fetch("/api/logout", { method: "POST" }); } catch { /* signed out locally anyway */ }
+}
+
 /** POST a question and call onEvent for each server-sent event. A refused request (429, 503)
  *  and a dropped connection both arrive as an "error" event, so the caller has one path. */
 export async function streamChat(message: string, sessionId: string | null,

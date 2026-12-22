@@ -31,6 +31,10 @@ NRI_HAZARDS = {
     "CWAV": "cold wave",
     "SWND": "strong wind",
     "HAIL": "hail",
+    # Stored but not in the score (shown only when asked): heat rarely closes a hub, and
+    # FEMA's wildfire frequency is a yearly burn chance, not a count of events.
+    "HWAV": "heat wave",
+    "WFIR": "wildfire",
 }
 
 # OpenFEMA incident types that count as weather disruption evidence.

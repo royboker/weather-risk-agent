@@ -32,6 +32,8 @@ REGIONS: dict[str, tuple[str, ...]] = {
 NAMED: dict[str, tuple[str, ...]] = {
     "eastern_us": REGIONS["northeast"] + DIVISIONS["south_atlantic"],
     "gulf_coast": ("TX", "LA", "MS", "AL", "FL"),
+    "east_coast": ("ME", "NH", "MA", "RI", "CT", "NY", "NJ", "PA", "DE", "MD", "DC", "VA", "NC",
+                   "SC", "GA", "FL"),
     "contiguous_us": tuple(s for s in STATES if s not in ("AK", "HI")),
 }
 AREAS: dict[str, tuple[str, ...]] = {**REGIONS, **DIVISIONS, **NAMED}
@@ -42,9 +44,34 @@ AREA_LABELS = {
     "east_north_central": "East North Central", "west_north_central": "West North Central",
     "south_atlantic": "South Atlantic", "east_south_central": "East South Central",
     "west_south_central": "West South Central", "mountain": "Mountain", "pacific": "Pacific",
-    "eastern_us": "eastern US (Northeast + South Atlantic)", "gulf_coast": "Gulf Coast states",
+    "eastern_us": "eastern US (Northeast + South Atlantic)",
+    "gulf_coast": "Gulf Coast (coastal counties)",
+    "east_coast": "East Coast (Atlantic coastal counties)",
     "contiguous_us": "contiguous US (48 states + DC)",
 }
+
+# Coasts are compared by their coastal counties only, so inland Texas doesn't make the Gulf
+# look safer. Coastal = FEMA records coastal (tidal) flooding at least once a year: shore and
+# tidal-estuary counties are all above about 1.6, inland and Great Lakes counties near 0.01.
+COASTAL_AREAS = ("gulf_coast", "east_coast")
+COASTAL_MIN_CFLD = 1.0
+# Florida's Atlantic-side coastal counties; its other coastal counties face the Gulf (Monroe,
+# the Keys, is counted with the Gulf).
+FL_ATLANTIC = {"12089", "12031", "12109", "12035", "12127", "12009", "12061", "12111", "12085",
+               "12099", "12011", "12086"}
+COASTAL_NOTE = ("{label}: only coastal counties are compared ({n}): those where FEMA records "
+                "coastal flooding at least once a year; Florida's counties are split between "
+                "its Gulf and Atlantic coasts.")
+
+
+def on_coast(key: str, fips: str, coastal: set[str]) -> bool:
+    """Whether a county belongs to a coastal area (key in COASTAL_AREAS)."""
+    if fips not in coastal:
+        return False
+    if fips.startswith("12"):
+        return (fips in FL_ATLANTIC) == (key == "east_coast")
+    return True
+
 
 # Area tool hazard names -> NRI codes. Snow is only measured per city (NOAA station).
 AREA_HAZARDS = {"tornado": "TRND", "hurricane": "HRCN", "inland_flood": "IFLD",

@@ -100,6 +100,9 @@ EXCLUDED = {
     "WNTW": "FEMA winter weather: replaced by NOAA heavy-snow days at the hub",
     "CWAV": "FEMA cold wave: a temperature condition, not an event that stops operations",
     "NOAA PRCP/WSF5": "NOAA heavy-rain and gust days: FEMA flood and wind already count them",
+    "HWAV": "FEMA heat wave: heat rarely closes a hub (shown when asked, not scored)",
+    "WFIR": "FEMA wildfire: a yearly burn chance, not a count of events (shown when asked, not "
+            "scored)",
 }
 
 LIMITS = (

@@ -7,7 +7,8 @@ import { formatShort } from "../format";
  *  zeros are listed on one line instead of as empty bars, to keep answers short. */
 export function BarChart({ chart }: { chart: Chart }) {
   const est = chart.view === "estimate";
-  const simple = chart.bars.every((b) => !b.group && b.rank == null);
+  // A year-by-year series keeps every year in place, zeros included.
+  const simple = !chart.series && chart.bars.every((b) => !b.group && b.rank == null);
   const zeros = simple ? chart.bars.filter((b) => b.value === 0) : [];
   const bars = simple ? chart.bars.filter((b) => b.value !== 0) : chart.bars;
   const max = Math.max(0, ...bars.map((b) => b.value ?? 0));
