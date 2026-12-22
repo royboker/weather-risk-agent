@@ -1,0 +1,146 @@
+"""HTTP API. Stage 1: data endpoints only (the agent's /api/chat arrives in Stage 3)."""
+
+import hmac
+import traceback
+
+from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi.responses import JSONResponse, Response
+from pydantic import BaseModel
+
+from app.services.d1 import D1
+from app.services.loader import DataUnavailable, Loader, LocationNotFound, _decode
+
+app = FastAPI(title="Weather Risk Agent")
+
+
+def _db(request: Request) -> D1:
+    return D1(request.scope["env"].DB)
+
+
+def _require_admin(request: Request, token: str | None) -> None:
+    expected = getattr(request.scope["env"], "ADMIN_TOKEN", None)
+    if not expected:
+        raise HTTPException(503, "ADMIN_TOKEN is not configured")
+    if not token or not hmac.compare_digest(token, str(expected)):
+        raise HTTPException(401, "admin token required")
+
+
+@app.get("/api/health")
+async def health():
+    return {"ok": True}
+
+
+# ---------- read ----------
+
+@app.get("/api/locations")
+async def list_locations(request: Request, hub: bool | None = None, region: str | None = None):
+    sql = ("SELECT id, city, state, region, county_fips, county_name, station_id, "
+           "station_distance_km, status, missing_elements, is_hub, last_obs_date, load_ms "
+           "FROM locations WHERE 1=1")
+    params = []
+    if hub is not None:
+        sql += " AND is_hub = ?"
+        params.append(1 if hub else 0)
+    if region:
+        sql += " AND region = ?"
+        params.append(region)
+    rows = await _db(request).all(sql + " ORDER BY region, city", *params)
+    return [_decode(r) for r in rows]
+
+
+@app.get("/api/locations/{loc_id}")
+async def get_location(request: Request, loc_id: str):
+    db = _db(request)
+    loc = await db.first("SELECT * FROM locations WHERE id = ?", loc_id)
+    if not loc:
+        raise HTTPException(404, f"unknown location '{loc_id}'")
+    station = (await db.first("SELECT * FROM station_data WHERE station_id = ?", loc["station_id"])
+               if loc["station_id"] else None)
+    return {"location": _decode(loc), "station_data": station}
+
+
+@app.get("/api/stations/{station_id}/daily")
+async def station_daily(request: Request, station_id: str, start: str = "2025-01-01",
+                        end: str = "2025-12-31", limit: int = 400):
+    rows = await _db(request).all(
+        "SELECT date, prcp_mm, snow_mm, tmax_c, tmin_c, wsf5_ms FROM daily_obs "
+        "WHERE station_id = ? AND date BETWEEN ? AND ? ORDER BY date LIMIT ?",
+        station_id, start, end, min(limit, 4000))
+    return {"station_id": station_id, "start": start, "end": end, "rows": rows}
+
+
+# ---------- admin (token) ----------
+
+class LoadRequest(BaseModel):
+    city: str
+    state: str | None = None
+    is_hub: bool = False
+
+
+@app.post("/api/admin/locations")
+async def admin_load_location(request: Request, body: LoadRequest,
+                              x_admin_token: str | None = Header(default=None)):
+    """Resolve and load a city (same code path the agent uses at question time)."""
+    _require_admin(request, x_admin_token)
+    try:
+        return await Loader(_db(request)).ensure_location(body.city, body.state, body.is_hub)
+    except LocationNotFound as e:
+        raise HTTPException(404, str(e)) from e
+    except DataUnavailable as e:
+        raise HTTPException(502, str(e)) from e
+    except Exception as e:  # admin-only: show the failure instead of a bare 500
+        return JSONResponse({"error": type(e).__name__, "message": str(e)[:500],
+                             "trace": traceback.format_exc().splitlines()[-12:]}, status_code=500)
+
+
+@app.post("/api/admin/stations/{station_id}/load")
+async def admin_load_station(request: Request, station_id: str,
+                             x_admin_token: str | None = Header(default=None)):
+    """Download one station and store its rows, whatever its coverage (for checks)."""
+    _require_admin(request, x_admin_token)
+    db = _db(request)
+    st = await db.first("SELECT * FROM stations WHERE id = ?", station_id)
+    if not st:
+        raise HTTPException(404, f"station {station_id} is not in the stations table")
+    loader = Loader(db)
+    result, rows = await loader.measure_station(st, force=True)
+    written = await loader.write_daily(station_id, rows)
+    return {"station_id": station_id, "parsed_rows": len(rows), "written": written,
+            "parsed_non_null": {e: sum(1 for r in rows if r[e] is not None)
+                                for e in ("PRCP", "SNOW", "TMAX", "TMIN", "WSF5")},
+            **result}
+
+
+@app.get("/api/admin/stats")
+async def admin_stats(request: Request, x_admin_token: str | None = Header(default=None)):
+    """Row and NULL counts for the Stage 1 data report."""
+    _require_admin(request, x_admin_token)
+    db = _db(request)
+    q = {
+        "nri_county": "SELECT COUNT(*) n FROM nri_county",
+        "nri_hazard_status": "SELECT hazard, status, COUNT(*) n, COUNT(afreq) n_afreq "
+                             "FROM nri_hazard GROUP BY hazard, status ORDER BY hazard, status",
+        "stations": "SELECT COUNT(*) n, SUM(is_usw) usw FROM stations",
+        "station_data": "SELECT COUNT(*) n, SUM(passes_gate) passing, SUM(daily_loaded) loaded "
+                        "FROM station_data",
+        "daily_obs": "SELECT COUNT(*) n, COUNT(prcp_mm) prcp, COUNT(snow_mm) snow, "
+                     "COUNT(tmax_c) tmax, COUNT(tmin_c) tmin, COUNT(wsf5_ms) wsf5 FROM daily_obs",
+        "locations": "SELECT status, is_hub, COUNT(*) n FROM locations GROUP BY status, is_hub",
+        "disasters": "SELECT COUNT(*) n, COUNT(DISTINCT county_fips) counties FROM disasters",
+        "unjoined_fips": "SELECT l.id, l.county_fips FROM locations l "
+                         "LEFT JOIN nri_county c ON c.stcofips = l.county_fips "
+                         "WHERE c.stcofips IS NULL",
+    }
+    return {k: await db.all(sql) for k, sql in q.items()}
+
+
+# ---------- static UI ----------
+
+@app.get("/{path:path}")
+async def frontend(path: str, request: Request):
+    """Catch-all: serve the static UI from Workers Static Assets."""
+    resp = await request.scope["env"].ASSETS.fetch(f"https://assets.local/{path}")
+    body = await resp.bytes()
+    return Response(content=body, status_code=resp.status,
+                    headers={"content-type": resp.headers.get("content-type") or "text/html"})
+

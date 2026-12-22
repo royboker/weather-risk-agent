@@ -1,75 +1,106 @@
-# Weather Risk Agent: plan v0 (draft, we decide stage by stage)
-
-## What I verified today (22 Dec)
-- All 4 sources answer without a key: NOAA daily (Denver 2025 = 26/364 snow days), FEMA NRI (467 fields), OpenFEMA, Open-Meteo (46/365).
-- NRI nulls mean "not applicable", which is not the same as 0. Denver hurricane = null, but Miami winter = 0.
-- `*_AFREQ` units differ per hazard (winter 13.7/yr vs hurricane 0.3/yr), so raw values can't be summed.
-- Dallas NRI drivers: tornado 99.8, inland flood 99.6, winter 98.7. OpenFEMA shows 2021 ice-storm declarations, which is good evidence for "why Dallas".
-- Python Workers are now GA and support FastAPI and D1. Workers Free allows only 10 ms CPU per request; network wait (D1, Gemini) does not count.
-- Local tools: Python 3.14, uv, node 26, wrangler 4.168, docker, gh. All present.
+# Weather Risk Agent: plan v1 (we decide stage by stage)
 
 ## Decisions
-1. DECIDED: Workers Paid. That gives 30 s CPU per request (up to 5 min), 1,000 subrequests, and Containers as a fallback. The 10 ms risk is gone.
-2. DECIDED: Runtime A. A Python Worker running FastAPI, reading D1 through a native binding, with Gemini called over REST. The fallback is FastAPI on Cloudflare Containers. We deploy to your personal Cloudflare account with wrangler (you run `wrangler login` yourself).
-3. DECIDED: DB is Cloudflare D1. It's free SQLite with the same schema locally and in the cloud. The data is small, mostly read and refreshed in batches.
-4. DECIDED: UI is React + Vite + Tailwind/shadcn, served as static assets by the same Worker (one URL, no CORS).
+1. Cloud: your Cloudflare account, Workers Paid. Deploy with wrangler.
+2. Runtime: Python Worker + FastAPI, D1 binding, Gemini over REST. The fallback is Cloudflare Containers.
+3. DB: Cloudflare D1 (SQLite). UI: React + Vite + Tailwind/shadcn, served by the same Worker.
+4. Model: gemini-3.8-flash. The agent loop is split: tools first, then one schema-only final request, plus a guard.
+5. NEW: any US city can be asked about. Code picks the county and NOAA station, never Gemini.
+6. NEW: FEMA NRI is preloaded for all 3,232 counties. NOAA is loaded per city, either ahead of time or at question time, and cached in D1.
+7. NEW: empty is not zero. A missing value is NULL with a reason, never 0.
 
-## Stage 0: spike. DONE (about 75 min)
-- Live at https://weather-risk-agent.royboker15.workers.dev: FastAPI on a Python Worker, D1 `weather-risk-db` (WEUR), static UI via ASSETS, a scheduled() hook.
-- D1 rows arrive as Python dicts. A query takes about 60-80 ms from the edge, so batch reads and precompute.
-- Cold start is about 1.4 s, the bundle is 9.5 MB (FastAPI + Pydantic), and the compatibility date is pinned to 2026-11-30 (local runtime limit).
-- gemini-3.8-flash: the response schema works, function calling works, and tools + schema in one request is accepted.
-- Latency is 1.7-6 s per call with thinking, versus about 0.5-0.9 s on 2.5-flash. Decide the thinking level in Stage 3.
-- Stage 3 must pass the model's whole content (thought signatures) back after each functionCall.
-- Full-loop test (tool call, our result, final answer):
-  - tools + schema on every request: 1 of 5 ok (it loops on the same call).
-  - split (tools while it calls them, then one final request with the schema and no tools): 5 of 5 ok and grounded, about 9 s.
-- Stage 3 design: the split loop, plus a guard (a repeated call or the step limit forces the final request). To try: a submit_answer tool to save one call.
-- The key lives only in `.dev.vars` and as a Worker secret (pushed through stdin, never printed).
-- Spike routes are public and spend Gemini quota. Remove them in Stage 3.
+## Answers (22 Dec)
+- Q1 Hub vs city: cache but don't rank. Rankings use only is_hub cities, and an analyst can promote a city to a hub explicitly.
+- Q2 Seed hubs (30):
+  - Midwest: Chicago, Minneapolis, Indianapolis, Columbus, Kansas City, St. Louis, Detroit, Milwaukee, Omaha
+  - South: Dallas, Houston, Miami, Atlanta, Memphis, Louisville, Nashville, Charlotte, Jacksonville, New Orleans, San Antonio
+  - West: Denver, Los Angeles, Phoenix, Seattle, Salt Lake City, Las Vegas
+  - Northeast: Newark, Philadelphia, Boston, Allentown
+- Q3 Window:
+  - The score uses 2016-01-01 to last_obs_date (2026 included), with rates per 365 days that have data, so the partial year doesn't skew them.
+  - "Last year" = calendar 2025. Alerts use the rolling 365 days to last_obs_date.
+- Q4 Ambiguous city: pick the largest by population, state the assumption and list the alternatives. The analyst corrects with a follow-up.
+- Q5 Stations: within 50 km, at most 3 tries, real coverage of at least 90%. Otherwise keep the best and flag the gaps. With no station in range, answer FEMA-only and say why.
+- Q6 OpenFEMA: fetched per county on first load and cached in D1.
 
-## Stage 1: data + DB
-- About 12 hubs, each with city, state, Census region, lat/lon, county FIPS and NOAA station (each station checked for coverage).
-- Draft hubs: Chicago, Minneapolis, Indianapolis, Columbus, Kansas City, St. Louis, Detroit, Denver, Dallas, Houston, Miami, Atlanta.
-- Offline Python ingest: NOAA 2016-2025 daily, NRI per county, OpenFEMA declarations. Stored in SQLite, then pushed to D1.
-- Tables: hubs, daily_obs, nri_county, disasters, hub_metrics, scores (with as_of), score_history, sessions, messages, alerts.
-- Nothing is called live at question time, so NOAA downtime can't break the demo. Each row records its source and fetched_at.
+## Verified for this design (22 Dec)
+- NRI: 3,232 counties, read in pages of 2,000. `*_RISKR` separates "Not Applicable" (Denver hurricane), "Insufficient Data" and a real 0 ("No Rating", Miami winter).
+- Open-Meteo geocoding: any US city gives lat/lon, state, county and population ("Springfield" returns MO, IL, MA, OH, TN).
+- County FIPS: FEMA NRI point-in-county works from Workers (about 0.3 s). Census and FCC work from a laptop but block Cloudflare Workers.
+- NOAA GHCN-Daily station list (11 MB) and inventory (36 MB) are downloadable for the station picker.
+- Caveat (your note): the inventory only shows which years a station reported, not how many days are missing. A years-only rule picks Chicago Midway (6% of snow days) over O'Hare (100%), so real coverage has to be counted after download.
 
-## Stage 2: deterministic scoring (pure Python, one module)
-- Sub-scores: winter, hurricane, flood, storm (tornado, wind, hail), each 0-100, plus a weighted total with visible weights.
-- Normalisation: percentile against all ~3,200 NRI counties (recommended), not min-max over 12 hubs.
-- NOAA adds observed signal: disruptive snow days, heavy rain days, high-gust days, deep-freeze days, with coverage %.
-- Primary KPI is hazard frequency, not FEMA RISKS, because RISKS mixes in losses and social factors (Dallas vs Denver).
-- `score(hub, as_of)` returns the score plus its full breakdown. The agent and the alert job both use the same function.
+## Stage 0: spike. DONE (commit a54ebd8)
+- FastAPI on a Python Worker, D1 (about 60-80 ms/query), static assets, and gemini-3.8-flash schema output plus function calling all verified.
+- Full loop: tools + schema on every request worked 1 of 5 times (it loops). Split loop worked 5 of 5 times, about 9 s, with grounded numbers.
+
+## Stage 1: data + DB. BUILT, awaiting your review (not committed)
+1. Remove the /api/spike routes and the spike table.
+2. D1 schema (migrations): nri_county, stations, locations, daily_obs, disasters, source_log.
+3. Preload NRI for all 3,232 counties: AFREQ, EVNTS, RISKS and RISKR for HRCN, IFLD, CFLD, TRND, WNTW, ISTM, SWND, HAIL, CWAV.
+4. Preload NOAA's US station inventory: lat/lon, a first-order (USW) flag, and first/last year per element (SNOW, PRCP, TMIN, TMAX, WSF5).
+5. One function, `ensure_location(city, state?)`, used both ahead of time (seed script) and at question time (agent tool):
+   - cache hit in locations: return immediately
+   - geocode with Open-Meteo (US only, state filter, else largest population, alternatives kept)
+   - county FIPS from FEMA NRI point-in-county (about 0.3 s), Census fallback. Census and FCC both block Cloudflare Workers, so FCC was dropped.
+   - station picked by code in two steps:
+     - shortlist from the inventory: within 50 km; ranked by temperatures, then gusts (WSF5), then USW, then distance
+     - verify after download: count real coverage per element (days with a value / days in the window). Under 90%, try the next candidate (max 3).
+     - if none passes, keep the best one and flag which elements are missing. The reason and coverage per element are stored.
+   - NOAA daily 2016-01-01 to the latest available day of 2026, saved to daily_obs
+     - written to D1 in batches of multi-row INSERTs, each under the 100-parameter limit
+     - the location records last_obs_date (used by the alert job)
+   - OpenFEMA for the county, cached
+   - source_log records the URL, fetched_at, row counts, coverage per element and load duration for every load
+6. Seed run: the 30 hubs (Q2) go through the same function, so the demo is instant and the code path is proven.
+7. Null policy, applied everywhere:
+   - NOAA missing day = NULL. Rates divide by days with data and report coverage %; coverage under 80% is flagged.
+   - An element the station never measures (often wind gust) = "not measured", not 0.
+   - NRI: "Not Applicable" always has a NULL frequency (hazard n/a). "No Rating" has a frequency, usually 0 (304 of 377) but up to 3.2/yr, so use the number. "Insufficient Data" only occurs in territories (PR, GU, AS, MP, VI).
+8. Done when: NRI and stations are in D1, the 30 seed hubs have data from 2016 to 2026, and a brand-new city loads end to end with a second ask served from cache. Null counts get reported.
+9. Measure: end-to-end time for a brand-new city (geocode, FIPS, each station tried, NOAA fetch, D1 write) on the deployed Worker, plus the cached second ask. Report it per step.
+
+### Stage 1 results (deployed D1, 22 Dec)
+- NRI: 3,232 counties, 29,088 hazard rows. 3,645 null frequencies are kept NULL, with status (e.g. hurricane: 747 not_applicable, 167 no_rating, 88 insufficient_data).
+- Stage 2 rule: use afreq whenever it is not NULL, whatever the rating. NULL + not_applicable = n/a. Territories are out of scope.
+- Stations: 13,215 US stations (600 USW).
+- Hubs: 30 loaded, all FIPS join to NRI. 26 ready, 4 partial on SNOW only:
+  - New Orleans 20.9%, Phoenix 44.8%, Miami 80.4%, Jacksonville 88.4%. Warm-climate stations leave snowfall blank, and blank stays NULL.
+- Checks:
+  - Chicago: Midway rejected (SNOW 5.7%), O'Hare chosen.
+  - Denver: DEN chosen (Stapleton has no gusts).
+  - St. Louis: city 29510, not the county.
+  - Midway: D1 counts equal the parsed counts (3,992 rows, 208 SNOW values, 3,784 NULL). The API returns null, and a real 0 stays 0.
+- daily_obs: 135,716 rows. OpenFEMA: 476 weather declarations in 33 counties.
+- Timing (deployed):
+  - brand-new city (Boise): 7.5 s = NOAA 5.4 s + D1 batch write 0.86 s + OpenFEMA 0.6 s + county 0.3 s + geocode 0.09 s
+  - cached second ask: 0.11 s
+  - hub loads averaged 12.9 s (3.2-39.3 s). Worst case is 3 station tries plus slow NOAA (Atlantis, FL: 42 s, one NOAA call 27 s).
+- Option for Stage 3: download the shortlisted stations concurrently, and show the UI a "loading new city" state.
+- Acceptance on remote D1: Denver DEN 2025 = 26 snowfall days of 364 with a value (7.1%), matching the kickoff.
+- Not found returns 404 with a clear message (nonsense name, unknown state, Denver in TX).
+- Tests: 19 pytest cases for the core rules (null handling, coverage window, Midway case, ambiguity, ranking, batching).
+- Rules added during the build (for your review):
+  - gusts flagged, not required
+  - a station with no data for 60+ days fails the gate
+  - gusts rank ahead of airport status in the shortlist
+  - county from FEMA's point lookup
+  - a failed upstream lookup is never cached
+- Open: the preload requires SNOW across 2016-2025. That dropped LAX and Downtown LA (they stopped reporting snow around 2019-2020), so LA uses UCLA, which has no gusts.
+  - Miami tried MIA first: SNOW only 20.5% over the decade, though 2025 is 359/365.
+- Carry forward:
+  - a failed load writes no source_log rows (they are written in the final batch)
+  - nothing refreshes station_data / last_obs_date yet (needed by the Stage 7 alert)
+  - Boise, Springfield and Atlantis are cached in prod, so use a new city for a live demo
+
+## Stage 2: deterministic scoring (pure Python, shared by agent and alerts)
+- Sub-scores 0-100: winter, hurricane, flood, storm, plus a weighted total with visible weights.
+- Normalisation: national percentile of NRI frequency across all counties (nulls excluded), plus NOAA observed signal.
+- N/A hazards are reported as n/a; they are not averaged in as zeros. Every score carries its full breakdown and coverage.
 
 ## Stage 3: agent + API
-- FastAPI endpoints: POST /api/chat, GET /api/hubs, GET /api/rank?hazard&region&weights, GET /api/hubs/{id}, GET /api/alerts.
-- Gemini chooses from fixed tools (rank_hubs, compare_hubs, get_weather_stat, explain_score, get_disasters, list_hubs). The code computes every number.
-- The final answer follows a JSON schema (Pydantic): answer, ranking/comparison, metrics cited with source/period/coverage, assumptions, uncertainty, follow-ups.
-- Every answer is validated, with one retry if invalid. The grounding check fails any number that isn't found in the tool outputs.
-- Follow-ups: session_id, with history kept in D1 (the Worker is stateless). Out-of-scope questions get an explicit refusal.
+- Tools: resolve/load city, rank hubs, compare, weather stat, explain score, disasters. Gemini passes the city text; code resolves it.
+- Split loop plus guard; answer schema with metrics cited, sources, assumptions and uncertainty. Sessions are kept in D1 for follow-ups.
 
-## Stage 4: cloud
-- One Worker: /api plus static UI, a D1 binding, secrets, and a Cron Trigger for alerts. Deployed with `pywrangler deploy`.
-- Local dev uses the same code against local D1 (`pywrangler dev`).
-
-## Stage 5: UI/UX
-- Chat on the left. Answer cards on the right: ranking bars, score breakdown, hub map, sources and coverage, assumptions.
-- A weights panel re-ranks through /api/rank (deterministic, no LLM). Suggested follow-up chips. Voice through the browser Web Speech API.
-
-## Stage 6: evals
-- Layer 1: pytest on recorded fixtures (Denver 2025 = 7.1%, null handling, percentile math). No LLM.
-- Layer 2: about 15 agent cases (the 4 example questions, follow-ups, out of scope) checking tool choice, numbers, source named and schema. Run with `python -m evals.run --url`.
-
-## Stage 7: bonus
-- Daily cron recomputes NOAA-based scores. If a score moves by at least the threshold, it writes an alert, posts a webhook and shows in the UI. A manual trigger is available for the demo.
-
-## Stage 8: deliverables
-- README with run steps, a 1-page description, ARCHITECTURE.md (components, repo tree, why D1), and the session export.
-
-## Timeline (due Wed 23 Dec 10:00)
-- 0 spike: 45m. 1-2 data + score: 3h. 3 agent + API: 3h. 5 UI: 3h. 6 evals: 1.5h. 7 bonus: 1.5h. 8 docs + deploy: 1.5h. Rest is buffer.
-
-## Checked today
-- [Python Workers GA](https://blog.cloudflare.com/python-workers-ga/), [FastAPI on Workers](https://developers.cloudflare.com/workers/languages/python/packages/fastapi), [D1 from Python](https://developers.cloudflare.com/d1/examples/query-d1-from-python-workers/)
-- [Workers limits](https://developers.cloudflare.com/workers/platform/limits), [Gemini structured output](https://ai.google.dev/gemini-api/docs/structured-output)
+## Stage 4-8 (unchanged)
+- 4 cloud (one Worker + cron), 5 UI/UX, 6 evals (pytest + agent cases), 7 bonus alerts + voice, 8 README, description, architecture doc and session export.

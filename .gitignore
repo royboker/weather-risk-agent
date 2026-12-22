@@ -25,3 +25,6 @@ web/dist/
 # assignment brief and private kickoff notes: kept locally, never committed
 ASSIGNMENT.pdf
 KICKOFF.md
+
+# generated seed SQL (rebuild with pipeline/*.py)
+db/seed/
