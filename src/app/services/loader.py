@@ -6,6 +6,10 @@ ensure_location(city, state):
   geocode (Open-Meteo) -> county FIPS (FEMA NRI point lookup, Census fallback) -> stations ->
   download candidates and count real coverage -> choose -> write daily rows ->
   OpenFEMA for the county -> write the location row LAST (a failed load is never a cache hit)
+
+If NOAA doesn't answer for a station that could still be chosen, nothing is saved: keeping
+the next station would make a passing outage permanent (Bozeman got a station with 35% snow
+coverage because the one with full records timed out). The next question tries again.
 """
 
 import difflib
@@ -15,7 +19,7 @@ from datetime import date, datetime, timezone
 from urllib.parse import quote
 
 from app.config import (DISASTERS_SINCE, GATE_ELEMENTS, MAX_STATION_KM, MIN_COVERAGE,
-                        WEATHER_INCIDENT_TYPES, WINDOW_START)
+                        NOAA_TIMEOUT_S, WEATHER_INCIDENT_TYPES, WINDOW_START)
 from app.core import noaa
 from app.core.nri import NRI_QUERY_URL
 from app.core.rows import decode_location as _decode
@@ -47,13 +51,23 @@ OPENFEMA_URL = ("https://www.fema.gov/api/open/v2/DisasterDeclarationsSummaries?
 
 DAILY_COLUMNS = ["station_id", "date", "prcp_mm", "snow_mm", "tmax_c", "tmin_c", "wsf5_ms"]
 
+# A misspelling check for names typed without a state (see _check_misspelling).
+SMALL_PLACE = 50_000   # a match smaller than this (or with no population) is checked
+BIG_PLACE = 100_000    # only loaded places this big are offered instead
+BIGGER_BY = 20         # and only when they are this many times bigger
+
 
 class LocationNotFound(Exception):
     pass
 
 
 class DataUnavailable(Exception):
-    """An upstream source failed; nothing is cached so the next ask retries."""
+    """An upstream source failed; nothing is cached so the next ask retries. transient: the
+    same request can work later (no answer, a 5xx), as opposed to a 4xx."""
+
+    def __init__(self, message: str, transient: bool = True):
+        super().__init__(message)
+        self.transient = transient
 
 
 def _now() -> str:
@@ -82,6 +96,17 @@ class Loader:
     # ---------- location ----------
 
     async def ensure_location(self, city: str, state: str | None = None, is_hub: bool = False) -> dict:
+        try:
+            return await self._ensure_location(city, state, is_hub)
+        except DataUnavailable:
+            if self.logs:  # what failed stays visible in source_log, though nothing is saved
+                try:
+                    await self.db.batch(self._log_statements())
+                except Exception:  # noqa: BLE001 - never hide the real error behind the log
+                    pass
+            raise
+
+    async def _ensure_location(self, city: str, state: str | None, is_hub: bool) -> dict:
         t_start = time.perf_counter()
         abbr = state_abbr(state)
         if state and not abbr:
@@ -92,12 +117,18 @@ class Loader:
             "SELECT l.* FROM location_aliases a JOIN locations l ON l.id = a.location_id "
             "WHERE a.alias = ?", alias)
         if cached:
+            if not abbr:
+                await self._check_misspelling(city, cached["city"], cached["state"],
+                                              cached.get("population"))
             return await self._cache_hit(cached, is_hub, _ms(t_start))
 
         timings: dict = {}
         t0 = time.perf_counter()
         place, alternatives = await self._geocode(city, abbr)
         timings["geocode_ms"] = _ms(t0)
+        if not abbr:  # before anything is loaded for it
+            await self._check_misspelling(city, place["name"], place["state"],
+                                          place.get("population"))
         loc_id = slug(place["name"], place["state"])
 
         existing = await self.db.first("SELECT * FROM locations WHERE id = ?", loc_id)
@@ -194,6 +225,28 @@ class Loader:
         best = difflib.get_close_matches(normalize_name(city), list(names), n=1, cutoff=0.8)
         return names[best[0]] if best else None
 
+    async def _check_misspelling(self, typed: str, city: str, state: str,
+                                 population: int | None) -> None:
+        """A name typed without a state that matched only a small place, when a big loaded
+        city has almost the same name: 'huston' finds Huston, ID, but surely means Houston, TX.
+        Ask instead of guessing. Never runs when a state is given ("Huston, ID" loads)."""
+        pop = population or 0
+        if pop >= SMALL_PLACE:
+            return
+        want = normalize_name(typed)
+        names: dict[str, dict] = {}
+        for r in await self.db.all("SELECT city, state, population FROM locations "
+                                   "WHERE population >= ? ORDER BY population DESC", BIG_PLACE):
+            n = normalize_name(r["city"])
+            if n != want and r["population"] >= BIGGER_BY * max(pop, 1):
+                names.setdefault(n, r)
+        best = difflib.get_close_matches(want, list(names), n=1, cutoff=0.8)
+        if best:
+            r = names[best[0]]
+            raise LocationNotFound(
+                f"'{typed}' without a state matched only {city}, {state}, a small place. Did "
+                f"you mean {r['city']}, {r['state']}? Give the state to use {city}, {state}.")
+
     async def _county(self, lat: float, lon: float) -> tuple[str | None, str | None]:
         """County FIPS for a point. FEMA's NRI layer first; the Census geocoder as fallback
         (it works from a laptop but rejects requests from Cloudflare Workers, as does the FCC
@@ -275,7 +328,11 @@ class Loader:
             try:
                 result, rows = await self.measure_station(st)
             except DataUnavailable as e:
-                errors.append(f"{st['id']}: {e}")
+                if e.transient:  # it could still have been chosen: don't settle for the next
+                    raise DataUnavailable(
+                        f"NOAA did not answer for weather station {st['id']} ({e}). Nothing "
+                        "was saved, so the next question tries again.") from e
+                errors.append(f"{st['id']}: {e}")  # a 4xx: this station can't be read
                 continue
             finally:
                 timings[f"candidate{i + 1}_{st['id']}_ms"] = _ms(t0)
@@ -325,11 +382,15 @@ class Loader:
                          "daily_loaded": bool(cached["daily_loaded"]), "from_cache": True}, None)
 
         url = noaa.noaa_url(st["id"], WINDOW_START, self.today)
-        try:
-            raw, ms = await get_json(url)
-        except HttpError as e:
-            self._log("noaa", st["id"], url, "error", detail=str(e))
-            raise DataUnavailable(str(e)) from e
+        for attempt in (1, 2):
+            try:
+                raw, ms = await get_json(url, timeout_s=NOAA_TIMEOUT_S)
+                break
+            except HttpError as e:
+                self._log("noaa", st["id"], url, "error", detail=str(e))
+                # a quick failure is tried once more; after a timeout the next question retries
+                if attempt == 2 or not e.transient or e.timed_out:
+                    raise DataUnavailable(str(e), transient=e.transient) from e
         rows = noaa.parse_daily(raw or [])
         cov = noaa.coverage(rows)
         last = noaa.last_obs_date(rows)

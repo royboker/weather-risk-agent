@@ -79,5 +79,20 @@
   {"id": "most_snow_2024_cm",
    "turns": ["Which hub had the most snow in 2024?"],
    "expect": {"tools": ["hubs_weather"],
-              "charts": [{"title_contains": "total snowfall, 2024", "first_bar": "Denver, CO", "value": 146.3, "tol": 0.06}]}}
+              "charts": [{"title_contains": "total snowfall, 2024", "first_bar": "Denver, CO", "value": 146.3, "tol": 0.06}]}},
+  {"id": "misspelt_city_asks",
+   "turns": ["dallas vs huston, which has more hurricane risk?"],
+   "expect": {"answer_type": ["clarify"], "headline_or_summary_contains_any": ["houston"]}},
+  {"id": "misspelt_city_yes",
+   "turns": ["dallas vs huston, which has more hurricane risk?", "yes"],
+   "expect": {"tools": ["compare_places"], "answer_type": ["comparison"],
+              "headline_or_summary_contains_any": ["houston"]}},
+  {"id": "disaster_declared_date",
+   "turns": ["When was the last weather disaster declared in New York, NY?"],
+   "expect": {"tools": ["disaster_history"],
+              "made_facts": [{"label": "New York, NY: Remnants of Hurricane Ida, began 2021-09-01", "value": 2}],
+              "headline_or_summary_contains_any": ["september 5", "sep 5", "sept. 5", "5 september", "2021-09-05"]}},
+  {"id": "bozeman_snow_station",
+   "turns": ["How many heavy snow days a year does Bozeman, Montana get?"],
+   "expect": {"made_facts": [{"label": "Bozeman, MT: heavy snow days per year", "value": 8.46}]}}
 ]

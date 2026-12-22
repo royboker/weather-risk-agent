@@ -156,8 +156,9 @@ def check_case(case: dict, status: int, resp: dict) -> list[tuple[str, bool, str
     add("units (event-days only for ice storm, inland flood, heat wave)", not wrong, "; ".join(wrong))
     add("no 'company's hubs' (they are 30 sample hubs)", "company's" not in text.lower())
     if "headline_or_summary_contains_any" in e:
+        words = e["headline_or_summary_contains_any"]
         text = (a["headline"] + " " + a["data"]["summary"]).lower()
-        add("says snow is per city", any(w in text for w in e["headline_or_summary_contains_any"]))
+        add(f"headline or summary mentions one of {words}", any(w in text for w in words))
     return checks
 
 

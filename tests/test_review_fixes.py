@@ -208,7 +208,7 @@ def test_a_stateless_ask_for_a_hub_keeps_the_other_state_alternatives():
 
 
 def county_loader(monkeypatch, responses):
-    async def get_json(url, headers=None):
+    async def get_json(url, headers=None, timeout_s=None):
         r = responses.pop(0)
         if isinstance(r, Exception):
             raise r

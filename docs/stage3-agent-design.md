@@ -340,6 +340,9 @@ Specific rules
 - Gulf Coast or East Coast: use the region gulf_coast or east_coast, which compare coastal
   counties only, and say so.
 - If a tool says "Did you mean ...?", ask the user that (answer_type clarify); don't guess.
+- Disasters: an event's start ("began" in its label) is not its declaration date. Say when it
+  was declared only from its note, which gives each declaration with its date (an emergency
+  and a major disaster are often declared on different days).
 - Code adds the place choices, thresholds and states included to the assumptions itself; list
   only other assumptions you made, and none twice.
 - Out of scope: forecasts, places outside the United States, and non-weather risks. Say what

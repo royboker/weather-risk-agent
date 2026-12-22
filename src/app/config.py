@@ -19,6 +19,10 @@ STALE_AFTER_DAYS = 60
 
 MAX_STATION_KM = 50.0
 MAX_STATION_TRIES = 3
+# NOAA answered 125 of 133 station downloads within 28 s (most within 10 s); the rest came in
+# a slow spell on 22 Dec: 80-113 s, or a 524 error after 125 s. Past this we stop waiting:
+# nothing is saved and the next question tries again (the same stations then took 2-4 s).
+NOAA_TIMEOUT_S = 35.0
 
 # FEMA National Risk Index hazards we keep (prefix of the NRI field names).
 NRI_HAZARDS = {

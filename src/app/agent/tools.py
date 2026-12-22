@@ -114,6 +114,18 @@ def _by_value(bars: list[tuple]) -> list[tuple]:
     return sorted(bars, key=lambda b: (b[1]["value"] is None, -(b[1]["value"] or 0)))
 
 
+DECLARATION_KINDS = {"DR": "major disaster", "EM": "emergency", "FM": "fire management"}
+
+
+def _declared(text: str | None) -> str:
+    """'EM 2021-09-02,DR 2021-09-05' -> 'emergency declared 2021-09-02, major disaster
+    declared 2021-09-05' (earliest first)."""
+    parts = sorted((p.split(" ", 1) for p in (text or "").split(",") if " " in p),
+                   key=lambda kd: kd[1])
+    return ", ".join(f"{DECLARATION_KINDS.get(k, k)} declared {d[:10]}" for k, d in parts) \
+        or "declaration date unknown"
+
+
 def _title(text: str) -> str:
     """FEMA titles are upper case: 'SEVERE STORMS AND FLOODING' -> 'Severe Storms and Flooding'."""
     small = {"and", "of", "the", "in", "on", "to", "a"}
@@ -919,9 +931,9 @@ class Toolbox:
         # One row per event: a storm often has both an emergency and a major disaster
         # declaration, under one title and start month.
         events = await self.db.all(
-            "SELECT title, incident_type, MIN(incident_begin) AS began, COUNT(*) AS n, "
-            "GROUP_CONCAT(DISTINCT declaration_type) AS kinds FROM disasters "
-            "WHERE county_fips = ? AND declaration_date >= ? "
+            "SELECT title, incident_type, MIN(incident_begin) AS began, MAX(incident_end) AS "
+            "ended, COUNT(*) AS n, GROUP_CONCAT(declaration_type || ' ' || declaration_date) "
+            "AS declared FROM disasters WHERE county_fips = ? AND declaration_date >= ? "
             "GROUP BY title, substr(incident_begin, 1, 7) ORDER BY began DESC LIMIT 10",
             fips, since)
         src = f"OpenFEMA Disaster Declarations Summaries, county {loc.get('county_name')}"
@@ -936,15 +948,16 @@ class Toolbox:
         self.facts.chart(f"{nm}: declarations by type since {inp.since_year}", "data",
                          "declarations", [(r["incident_type"], f)
                                           for r, f in zip(by_type, facts[1:])])
-        kinds = {"DR": "major disaster", "EM": "emergency", "FM": "fire management"}
         named = []
         for i, r in enumerate(events):
-            began = (r.get("began") or "")[:10]
-            what = ", ".join(kinds.get(k, k) for k in (r.get("kinds") or "").split(",") if k)
+            began, ended = (r.get("began") or "")[:10], (r.get("ended") or "")[:10]
+            # the storm's start is not its declaration: each declaration keeps its own date
+            # (Ida in New York began 1 Sep 2021: emergency declared 2 Sep, major disaster 5 Sep)
             named.append(self.facts.add(
-                f"{nm}: {_title(r.get('title') or r['incident_type'])} ({began[:7]})", r["n"],
-                "declarations", "data", "published", src, began or None,
-                f"{r['incident_type']}; {what}" if what else r["incident_type"], main=i < 5))
+                f"{nm}: {_title(r.get('title') or r['incident_type'])}, began {began or 'unknown'}",
+                r["n"], "declarations", "data", "published", src,
+                f"{began}..{ended}" if began and ended else began or None,
+                f"{r['incident_type']}; {_declared(r.get('declared'))}", main=i < 5))
         self.notes.add(self.notes.limits, DISASTER_LIMIT)
         return {"place": nm, "county": loc.get("county_name"), "facts": facts,
                 "events_latest_first": named}

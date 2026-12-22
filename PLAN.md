@@ -211,5 +211,11 @@
 - UI: if a request fails after the figures arrive, the view says the explanation won't come, not "being written".
 - 131 offline tests.
 
+## Live test fixes (22 Dec, night)
+- NOAA outage: on 22 Dec NOAA timed out (HTTP 524 after 125 s) on one station for six cities, and the loader saved the next-best station for good. Bozeman got a station with snow on 35% of days (0 heavy snow days a year) instead of USC00241044 (99%, 8.4 a year). Now each NOAA download is cut off at 35 s (125 of 133 answered within 28 s), a quick server error is tried once more, and if NOAA still doesn't answer for a station that could be chosen, nothing is saved: the answer says so and the next question tries again. Reloaded Bozeman, Toledo, Baltimore, Laredo, Bakersfield and Anaheim (1-13 s each); five now use the station that had failed, and Anaheim keeps Santa Ana (none of its three stations reports snow on half the days).
+- A name typed without a state that matches only a small place, when a big loaded city has almost the same name, gets "Did you mean Houston, TX?" ("huston" had loaded Huston, ID).
+- Disasters: each event gives its start and each declaration with its own date (Ida in New York began 1 Sep 2021: emergency declared 2 Sep, major disaster 5 Sep); the prompt says a start is not a declaration.
+- 138 offline tests; evals add a misspelt city, a declaration date and Bozeman's snow.
+
 ## Stage 4-8 (unchanged)
 - 4 cloud (one Worker + cron), 5 UI/UX (must show the facts table from code beside the text, and a real loading state), 6 evals (pytest + agent cases), 7 bonus alerts + voice, 8 README, description, architecture doc and session export.
