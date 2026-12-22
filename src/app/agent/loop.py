@@ -13,6 +13,7 @@ from app.agent.gemini import GeminiError
 from app.agent.models import (AgentAnswer, ChatAnswer, DataSection, EstimateSection, Fact,
                               DataCoverage, Grounding, tool_declarations)
 from app.agent.tools import ESTIMATE_UNCERTAINTY, HUB_NOTE
+from app.core.geo import STATES
 from app.core.assumptions import ESTIMATE_VIEW, LIMITS, UNKNOWNS
 
 MAX_TOOL_ROUNDS = 3  # tool rounds per question: the first, plus up to two "more data" rounds
@@ -92,8 +93,24 @@ def build_answer(ans: AgentAnswer, g: dict, toolbox) -> ChatAnswer:
 _WORD = re.compile(r"[a-z0-9]+")
 _STOP = {"the", "and", "for", "with", "that", "this", "are", "was", "from", "our", "its", "not",
          "all", "any", "one", "has", "have", "which", "per", "than", "into", "only"}
-_PLACE_CHOICE = re.compile(r"\b(refers? to|read as|assum|interpret|taken as|understood as|"
-                           r"means?\b)", re.I)
+_PLACE_CHOICE = re.compile(r"\b(refers? to|read as|interpret\w*|taken as|understood as|"
+                           r"means?)\b", re.I)
+_READ_AS = re.compile(r"'[^']+' read as ([^,]+), ([A-Z]{2})\b")
+
+
+def _place_choices(code: list[str]) -> list[re.Pattern]:
+    """From code's "'X' read as City, ST ..." notes: the city followed by its state, as the
+    abbreviation (dots allowed: D.C.) or the full name."""
+    out = []
+    for c in code:
+        m = _READ_AS.match(c)
+        if m:
+            city, abbr = m.group(1), m.group(2)
+            state = STATES.get(abbr, (abbr, ""))[0]
+            # the abbreviation in capitals only: "Portland or Seattle" is not "Portland, OR"
+            out.append(re.compile(rf"(?i:\b{re.escape(city)})[\s,]+(?:{abbr[0]}\.?{abbr[1]}\b\.?|"
+                                  rf"(?i:{re.escape(state)})\b)"))
+    return out
 
 
 def _words(text: str) -> set[str]:
@@ -103,16 +120,17 @@ def _words(text: str) -> set[str]:
 def merge_assumptions(model: list[str], code: list[str]) -> list[str]:
     """Code's assumptions are kept as written. One of the model's is dropped when it repeats
     one of them (most of its words are in it), or restates a place choice that code already
-    noted ("Springfield refers to Springfield, MO" next to "'Springfield' read as ...")."""
+    noted ("Springfield refers to Springfield, MO" next to "'Springfield' read as ...").
+    Naming the city is not enough: "We assume the Denver station represents the hub" stays."""
     code = list(dict.fromkeys(code))
     code_words = [_words(c) for c in code]
-    chosen = [m.group(1).lower() for c in code for m in [re.match(r"'([^']+)' read as", c)] if m]
+    chosen = _place_choices(code)
     kept = []
     for a in dict.fromkeys(model):
         w = _words(a)
         if not w or any(len(w & cw) >= 0.6 * len(w) for cw in code_words):
             continue
-        if _PLACE_CHOICE.search(a) and any(city in a.lower() for city in chosen):
+        if _PLACE_CHOICE.search(a) and any(p.search(a) for p in chosen):
             continue
         kept.append(a)
     return kept + code

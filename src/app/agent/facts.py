@@ -65,9 +65,9 @@ class FactBook:
         Returns the chart id, or None when nothing was drawn."""
         if len(bars) < 2:
             return None
-        seen = {(b.label, b.value, b.unit) for c in self.charts if c.view == view for b in c.bars}
-        if not series and all((label, fact["value"], fact["unit"]) in seen
-                              for label, fact, *_ in bars):
+        seen = {self._bar_key(b) for c in self.charts if c.view == view for b in c.bars}
+        if not series and all((self.facts[fact["id"]].label, fact["value"], fact["unit"]) in seen
+                              for _, fact, *_ in bars):
             return None  # every bar is already drawn (e.g. the shortlist after the ranking)
         out = []
         for label, fact, *rest in bars:
@@ -86,11 +86,18 @@ class FactBook:
     def drop(self, ids: list[str]) -> None:
         self.charts = [c for c in self.charts if c.id not in ids]
 
+    def _bar_key(self, b: ChartBar) -> tuple:
+        """A bar is a repeat only when its fact is: same fact label, value and unit. The fact
+        label names the place ("Long Beach: Tornado"), the bar label often doesn't ("Tornado"),
+        so two places with equal values are not repeats of each other."""
+        return (self.facts[b.fact_id].label, b.value, b.unit)
+
     def drop_repeats(self) -> None:
-        """Drop a chart whose bars all appear in a bigger chart of the same view."""
+        """Drop a chart whose bars all appear in a bigger chart of the same view. A year
+        series is never dropped: two all-zero years charts are different measures."""
         def keys(c):
-            return {(b.label, b.value, b.unit) for b in c.bars}
-        self.charts = [c for c in self.charts if not any(
+            return {self._bar_key(b) for b in c.bars}
+        self.charts = [c for c in self.charts if c.series or not any(
             o is not c and o.view == c.view and len(o.bars) > len(c.bars) and keys(c) <= keys(o)
             for o in self.charts)]
 

@@ -133,7 +133,10 @@ def test_a_zero_series_is_still_drawn_when_another_zero_series_exists():
     tb = _toolbox(db)
     asyncio.run(tb.run("weather_by_year", {"place": {"city": "Testville"},
                                            "metrics": ["heavy_snow_days", "snowfall_days"]}))
-    assert len([c for c in tb.facts.charts if c.series]) == 2
+    asyncio.run(tb.run("weather_by_year", {"place": {"city": "Testville"}, "start_year": 2018,
+                                           "metrics": ["heavy_rain_days"]}))
+    tb.finish_charts()  # the live path also drops repeated charts here
+    assert len([c for c in tb.facts.charts if c.series]) == 3
 
 
 def test_hubs_ranked_by_total_snowfall_in_cm():
@@ -155,6 +158,34 @@ def test_hubs_ranked_by_total_snowfall_in_cm():
     assert [(b.label, b.value, b.rank) for b in chart.bars] == [("Beta, CO", 100.0, 1),
                                                                  ("Alpha, IL", 46.3, 2)]
     assert chart.unit == "cm" and tb.notes.hub_ranks
+
+
+def test_this_year_ends_where_most_hubs_records_end_not_yesterday():
+    """Records loaded up to 10 Nov, asked on 22 Dec: the stations are complete to 10 Nov,
+    so no hub is flagged; one loaded later doesn't move the end, and one that stopped
+    earlier is still flagged."""
+    db = SqliteDB()
+    for sid, stop in (("S1", date(2026, 11, 10)), ("S2", date(2026, 11, 10)),
+                      ("S3", date(2026, 6, 30)), ("S4", date(2026, 12, 20))):
+        db.con.execute("INSERT INTO stations (id, name, state, lat, lon, is_usw) VALUES "
+                       "(?, 'X', 'IL', 0, 0, 1)", (sid,))
+        n = (stop - date(2026, 1, 1)).days + 1
+        db.con.executemany("INSERT INTO daily_obs (station_id, date, snow_mm) VALUES (?, ?, ?)",
+                           [(sid, (date(2026, 1, 1) + timedelta(days=i)).isoformat(),
+                             120.0 if i % 30 == 0 else 0.0) for i in range(n)])
+        db.con.execute("INSERT INTO locations (id, city, state, region, lat, lon, station_id, "
+                       "status, is_hub, loaded_at, last_obs_date) VALUES (?, ?, 'IL', 'Midwest', "
+                       "0, 0, ?, 'ready', 1, '2026-11-11', ?)",
+                       (sid.lower(), f"City {sid}", sid, stop.isoformat()))
+    db.con.commit()
+    tb = Toolbox(db=db, today=TODAY, loader_factory=None)
+    res, tr = asyncio.run(tb.run("hubs_weather", {"metric": "heavy_snow_days", "year": 2026}))
+    assert tr.ok, tr.error
+    assert {f.period for f in tb.facts.facts.values()} == {"2026-01-01..2026-11-10"}
+    flagged = " ".join(tb.notes.coverage_gaps)
+    assert "City S3" in flagged
+    assert not any(f"City {x}" in flagged for x in ("S1", "S2", "S4"))
+    assert any("counted to 2026-11-10 only" in g for g in tb.notes.coverage_gaps)
 
 
 # ---------- places and areas ----------
@@ -208,6 +239,23 @@ def test_an_assumption_is_not_said_twice():
              "The 10 cm threshold is our choice for the hub score.",
              "Hub operations are assumed to run all year."]
     assert merge_assumptions(model, code) == ["Hub operations are assumed to run all year."] + code
+
+
+def test_an_assumption_that_only_names_the_city_is_kept():
+    code = ["'Denver' read as Denver, CO, the largest US place with that name "
+            "(others: Denver, PA).",
+            "'Washington' read as Washington, DC, the largest US place with that name "
+            "(others: Washington, UT)."]
+    model = ["We assume the Denver airport station represents conditions at the hub site.",
+             "Snow days at Denver are assumed to close the hub for the whole day.",
+             "Denver is taken as Denver, Colorado.",
+             "Washington means Washington, D.C."]
+    assert merge_assumptions(model, code) == model[:2] + code
+    portland = ["'Portland' read as Portland, OR, the largest US place with that name "
+                "(others: Portland, ME)."]
+    other = ["Portland or Seattle is taken as the nearest hub for the West."]
+    assert merge_assumptions(other, portland) == other + portland
+    assert merge_assumptions(["Portland means Portland, oregon."], portland) == portland
 
 
 def test_series_charts_keep_zero_years():

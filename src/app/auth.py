@@ -5,8 +5,9 @@ right password the server sets a signed cookie for 7 days. Every /api route exce
 needs that cookie, or the admin token (eval runs). Without SITE_PASSWORD nothing can sign in:
 the site fails closed.
 
-Wrong passwords are counted per address (hashed, never stored) per hour in D1, and checked
-before the password, so a locked-out address can't keep guessing.
+Attempts are counted per address (hashed, never stored) per hour in D1. Each attempt is
+counted, in one statement, before the password is checked, so guesses sent in parallel can't
+all get past the limit; a right password then gives its count back.
 """
 
 import hashlib
@@ -69,12 +70,13 @@ def cookie_ok(env, cookie_header: str | None, now: float | None = None) -> bool:
     if morsel is None:
         return False
     exp_text, _, sig = morsel.value.partition(".")
-    if not exp_text.isdigit():
+    # ASCII digits only: isdigit() alone accepts '²', which int() then rejects
+    if not (exp_text.isascii() and exp_text.isdigit() and len(exp_text) <= 12):
         return False
     exp, now_s = int(exp_text), int(now if now is not None else time.time())
     if exp <= now_s or exp > now_s + MAX_AGE + 60:
         return False
-    return hmac.compare_digest(sig, _sign(key, exp))
+    return hmac.compare_digest(sig.encode(), _sign(key, exp).encode())
 
 
 def password_ok(env, given: str) -> bool:
@@ -113,15 +115,21 @@ def seconds_to_next_hour() -> int:
     return max(1, int((nxt - now).total_seconds()))
 
 
-async def wrong_count(db, key: str, hour: str) -> int:
-    row = await db.first("SELECT wrong FROM login_failures WHERE key = ? AND hour = ?", key, hour)
-    return int(row["wrong"]) if row else 0
+async def reserve_attempt(db, key: str, hour: str) -> int:
+    """Count this attempt before the password is checked, adding and reading in one statement,
+    so parallel requests can't all read the old count. Returns the count with this attempt."""
+    row = await db.first(
+        "INSERT INTO login_failures (key, hour, wrong) VALUES (?, ?, 1) "
+        "ON CONFLICT(key, hour) DO UPDATE SET wrong = wrong + 1 RETURNING wrong", key, hour)
+    return int(row["wrong"]) if row else MAX_WRONG_PER_HOUR + 1  # no answer: stay locked
 
 
-async def note_wrong(db, key: str, hour: str) -> None:
+async def release_attempt(db, key: str, hour: str) -> None:
+    """The right password: give back the attempt reserved for it, so only wrong ones count."""
+    await db.run("UPDATE login_failures SET wrong = wrong - 1 "
+                 "WHERE key = ? AND hour = ? AND wrong > 0", key, hour)
+
+
+async def forget_old(db) -> None:
     yesterday = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%dT%H")
-    await db.batch([
-        ("INSERT INTO login_failures (key, hour, wrong) VALUES (?, ?, 1) "
-         "ON CONFLICT(key, hour) DO UPDATE SET wrong = wrong + 1", [key, hour]),
-        ("DELETE FROM login_failures WHERE hour < ?", [yesterday]),
-    ])
+    await db.run("DELETE FROM login_failures WHERE hour < ?", yesterday)

@@ -79,23 +79,24 @@ class LoginRequest(BaseModel):
 
 @app.post("/api/login")
 async def login(request: Request, body: LoginRequest):
-    """The shared password. Wrong attempts are limited per address (checked before the
-    password); the right one sets a signed cookie for 7 days."""
+    """The shared password. Attempts are limited per address: each is counted before the
+    password is checked; the right one gives its count back and sets a signed cookie for 7 days."""
     env, db = request.scope["env"], _db(request)
     if not auth.configured(env):
         return JSONResponse({"error": "not_configured",
                              "message": "The site password has not been set yet."}, 503)
     key, hour = auth.address_key(request.headers), auth.hour_now()
-    if await auth.wrong_count(db, key, hour) >= auth.MAX_WRONG_PER_HOUR:
+    if await auth.reserve_attempt(db, key, hour) > auth.MAX_WRONG_PER_HOUR:
         wait = auth.seconds_to_next_hour()
         return JSONResponse({"error": "too_many_attempts", "retry_after_s": wait,
                              "message": "Too many wrong passwords from this address. Try again "
                                         f"in about {max(1, round(wait / 60))} minutes."},
                             429, headers={"Retry-After": str(wait)})
     if not auth.password_ok(env, body.password):
-        await auth.note_wrong(db, key, hour)
+        await auth.forget_old(db)
         return JSONResponse({"error": "wrong_password",
                              "message": "That password isn't right."}, 401)
+    await auth.release_attempt(db, key, hour)
     return Response(status_code=204, headers={"set-cookie": auth.make_cookie(env)})
 
 

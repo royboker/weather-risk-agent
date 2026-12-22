@@ -19,19 +19,28 @@ ENV = SimpleNamespace(SITE_PASSWORD=TEST_PASSWORD, ADMIN_TOKEN="test-admin-token
 
 
 class FakeDB:
+    """Like D1: each statement runs on its own, and requests can interleave between them."""
+
     def __init__(self):
         self.wrong: dict[tuple, int] = {}
 
     async def first(self, sql, *params):
-        n = self.wrong.get(tuple(params))
-        return {"wrong": n} if n is not None else None
+        await asyncio.sleep(0)
+        assert sql.startswith("INSERT") and "RETURNING wrong" in sql
+        self.wrong[params] = self.wrong.get(params, 0) + 1
+        return {"wrong": self.wrong[params]}
 
-    async def batch(self, statements):
-        sql, params = statements[0]
-        self.wrong[tuple(params)] = self.wrong.get(tuple(params), 0) + 1
+    async def run(self, sql, *params):
+        await asyncio.sleep(0)
+        if sql.startswith("UPDATE") and self.wrong.get(params, 0) > 0:
+            self.wrong[params] -= 1
 
 
-def call(method, path, body=None, headers=None, env=ENV, ip="203.0.113.7"):
+def call(*args, **kwargs):
+    return asyncio.run(acall(*args, **kwargs))
+
+
+async def acall(method, path, body=None, headers=None, env=ENV, ip="203.0.113.7"):
     raw = json.dumps(body).encode() if body is not None else b""
     hs = [(b"content-type", b"application/json"), (b"cf-connecting-ip", ip.encode())]
     hs += [(k.encode(), v.encode()) for k, v in (headers or {}).items()]
@@ -51,7 +60,7 @@ def call(method, path, body=None, headers=None, env=ENV, ip="203.0.113.7"):
     async def send(m):
         msgs.append(m)
 
-    asyncio.run(api.app(scope, receive, send))
+    await api.app(scope, receive, send)
     start = next(m for m in msgs if m["type"] == "http.response.start")
     out = b"".join(m.get("body", b"") for m in msgs if m["type"] == "http.response.body")
     return start["status"], {k.decode(): v.decode() for k, v in start["headers"]}, out
@@ -114,6 +123,15 @@ def test_a_forged_tampered_or_expired_cookie_is_refused():
     assert call("GET", "/api/health", headers={"cookie": good})[0] == 200
 
 
+def test_a_malformed_cookie_is_a_401_not_a_server_error():
+    exp = auth.make_cookie(ENV).split("=", 1)[1].split(".")[0]
+    for value in ("².abc", "9" * 4301 + ".abc", f"{exp}.é", f"{exp}.", ".", "١٢٣.abc"):
+        assert not auth.cookie_ok(ENV, f'{auth.COOKIE}="{value}"'), value
+        assert not auth.cookie_ok(ENV, f"{auth.COOKIE}={value}"), value
+        assert call("GET", "/api/health",
+                    headers={"cookie": f"{auth.COOKIE}={value}"})[0] == 401, value
+
+
 def test_wrong_passwords_are_limited_per_address_before_the_check(monkeypatch):
     db = FakeDB()
     monkeypatch.setattr(api, "_db", lambda request: db)
@@ -127,6 +145,28 @@ def test_wrong_passwords_are_limited_per_address_before_the_check(monkeypatch):
     # another address is not affected; the address is stored only as a hash
     assert call("POST", "/api/login", {"password": TEST_PASSWORD}, ip="198.51.100.2")[0] == 204
     assert all("203.0.113.7" not in k[0] for k in db.wrong)
+
+
+def test_the_right_password_does_not_use_up_attempts(monkeypatch):
+    db = FakeDB()
+    monkeypatch.setattr(api, "_db", lambda request: db)
+    for _ in range(auth.MAX_WRONG_PER_HOUR + 5):
+        assert call("POST", "/api/login", {"password": TEST_PASSWORD})[0] == 204
+    assert set(db.wrong.values()) == {0}
+
+
+def test_parallel_guesses_cannot_get_past_the_limit(monkeypatch):
+    """Guesses sent at once: each is counted before its password is checked, so only the
+    first 10 are checked, however the requests interleave."""
+    db = FakeDB()
+    monkeypatch.setattr(api, "_db", lambda request: db)
+
+    async def burst():
+        return await asyncio.gather(*(acall("POST", "/api/login", {"password": f"guess {i}"})
+                                      for i in range(30)))
+    statuses = [s for s, _, _ in asyncio.run(burst())]
+    assert statuses.count(401) == auth.MAX_WRONG_PER_HOUR
+    assert statuses.count(429) == 30 - auth.MAX_WRONG_PER_HOUR
 
 
 def test_without_the_secret_the_site_is_locked():

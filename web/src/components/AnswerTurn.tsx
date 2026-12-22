@@ -31,6 +31,7 @@ export function AnswerTurn({ turn, busy, onAsk }: { turn: Turn; busy: boolean; o
   const showEstimate = a ? !!a.estimate : estFacts.length > 0 || estCharts.length > 0;
   const lookups = (r?.tools ?? []).length;
   const hubNote = a ? a.hub_note : turn.hubNote;
+  const stopped = turn.status === "error"; // the figures came, the explanation never will
 
   return (
     <article id={turn.id} className="scroll-mt-20 rounded-md border border-rule bg-surface p-4 sm:p-6"
@@ -67,7 +68,7 @@ export function AnswerTurn({ turn, busy, onAsk }: { turn: Turn; busy: boolean; o
 
       {showData && (
         <ViewRow view="data" summary={fallback ? FALLBACK_NOTE : a?.data.summary} facts={dataFacts} charts={dataCharts}
-                 cited={a ? a.data.facts.map((f) => f.id) : null} note={hubNote}
+                 cited={a ? a.data.facts.map((f) => f.id) : null} note={hubNote} stopped={stopped}
                  extra={a && (
                    <>
                      {a.data.sources.length > 0 && <Sources sources={a.data.sources} />}
@@ -77,7 +78,7 @@ export function AnswerTurn({ turn, busy, onAsk }: { turn: Turn; busy: boolean; o
       )}
       {showEstimate && (
         <ViewRow view="estimate" summary={fallback ? FALLBACK_NOTE : a?.estimate?.summary} facts={estFacts} charts={estCharts}
-                 cited={a?.estimate ? a.estimate.facts.map((f) => f.id) : null}
+                 cited={a?.estimate ? a.estimate.facts.map((f) => f.id) : null} stopped={stopped}
                  extra={a?.estimate && (
                    <>
                      <p className="mt-2 text-xs text-est-ink/80">{sentenceCase(a.estimate.basis.replace(/^Our estimate, not measured:\s*/i, ""))}</p>
@@ -119,11 +120,16 @@ export function AnswerTurn({ turn, busy, onAsk }: { turn: Turn; busy: boolean; o
   );
 }
 
-function ViewRow({ view, summary, facts, charts, cited, extra, note }: {
+const FINAL = "The figures here are final: they come from code, not from the language model.";
+
+function ViewRow({ view, summary, facts, charts, cited, extra, note, stopped }: {
   view: View; summary?: string; facts: Fact[]; charts: Chart[]; cited: string[] | null; extra?: ReactNode;
-  note?: string | null;
+  note?: string | null; stopped?: boolean;
 }) {
   const est = view === "estimate";
+  const waiting = stopped
+    ? `No explanation: the request stopped before it was written.${est ? "" : ` ${FINAL}`}`
+    : `The explanation is being written.${est ? "" : ` ${FINAL}`}`;
   return (
     <section className={`relative mt-5 grid gap-5 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] lg:gap-8 ${
       est ? "rounded-md bg-est-soft py-4 pr-4 pl-5 sm:py-5 sm:pr-5 sm:pl-6" : "border-t border-rule pt-5"}`}>
@@ -134,9 +140,7 @@ function ViewRow({ view, summary, facts, charts, cited, extra, note }: {
         </h3>
         {summary
           ? <p className="mt-1.5 max-w-[65ch]">{summary}</p>
-          : <p className="mt-1.5 max-w-[60ch] text-muted">
-              {est ? "The explanation is being written." : "The explanation is being written. The figures here are final: they come from code, not from the language model."}
-            </p>}
+          : <p className="mt-1.5 max-w-[60ch] text-muted">{waiting}</p>}
         {extra}
       </div>
       <div className="min-w-0 space-y-5">

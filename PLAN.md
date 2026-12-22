@@ -198,10 +198,18 @@
 - Heat waves and wildfires: stored from FEMA (HWAV, WFIR) but not in the score: heat rarely closes a hub, and wildfire is a yearly burn chance, not a count. A limit says so on every hub answer; asked about, the agent shows FEMA's numbers marked "not in the score" (Dallas: 19.11 heat wave event-days a year).
 - Trends: a year-by-year tool (2016-2025) with a chart of every year, the averages of the two halves and the change; incomplete years are shown but left out of the averages; a limit says ten years is short and that FEMA has no yearly values.
 - Rank the hubs by one weather measure in one year, and total snowfall in cm (2024: Denver 146.3 cm).
-- Gulf Coast and East Coast use coastal counties only: FEMA coastal flooding at least once a year (shore and tidal counties are above 1.6, inland ones near 0.01), with Florida split between its coasts. The answer says so.
+- Gulf Coast and East Coast use coastal counties only: FEMA coastal flooding at least once a year, with Florida split between its coasts. The answer says so. Most coastal counties are at 1.6 or more and inland ones near 0.01; a few tidal-river counties sit near the cut (Brevard FL 1.05 in, Lake FL 0.98 out), so the cut is our judgement.
 - "Washington" is Washington, DC (the geocoder calls it "Washington D.C."; a stale cache row for Utah was removed). 100 of the 100 largest cities resolve to the right state, and they are loaded ahead of time (pipeline/preload_cities.py).
 - A typo gets "Did you mean Philadelphia, PA?" from the places already loaded. Disaster answers name the events (one row per storm). A city measured at a station named for another town says so (Phoenix: Scottsdale airport, 23 km). The model's assumptions that repeat code's are dropped. A fall written without its sign ("down 3.6") passes the number check.
 - Evals: 17 cases (6 new, checked on code output: tool arguments, charts, facts made, limits), 17/17 live.
+
+## Code review fixes (22 Dec, evening)
+- Login: each attempt is counted, in one D1 statement, before the password is checked, so guesses sent at once can't get past 10 an hour (checked locally: 30 parallel guesses, 10 checked, 20 refused); a right password gives its count back. A malformed cookie is a 401, not a 500.
+- Charts: without a named city, each view charts its own top hubs (the estimate chart showed the data's top 10). Two places with equal values (one county) keep both charts: a repeat must be the same fact, not the same bar label.
+- The model's assumptions are dropped only when they restate a place choice (city and state), not whenever they name the city.
+- Hubs by weather in the current year: one period for all hubs, ending where most hubs' loaded records end (the median), not yesterday, so unloaded days don't count as gaps at every station and one hub loaded later can't move the end. On the live data: 2026 counted to 6 Dec, only Phoenix flagged (its station reported on 32% of days).
+- UI: if a request fails after the figures arrive, the view says the explanation won't come, not "being written".
+- 131 offline tests.
 
 ## Stage 4-8 (unchanged)
 - 4 cloud (one Worker + cron), 5 UI/UX (must show the facts table from code beside the text, and a real loading state), 6 evals (pytest + agent cases), 7 bonus alerts + voice, 8 README, description, architecture doc and session export.

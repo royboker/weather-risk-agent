@@ -265,8 +265,8 @@ class Toolbox:
                 if focus:
                     hubs = [h for h in spec["hubs"]
                             if (rank(h) or 999) <= FOCUS_TOP or _name(h) in focus]
-                else:
-                    hubs = spec["hubs"][:spec["limit"]]
+                else:  # each view's own top hubs, not the first ones in the list's sort order
+                    hubs = [h for h in spec["hubs"] if (rank(h) or 999) <= spec["limit"]]
                 bars = [(_name(h), self._ranking_fact(spec, h, view), None, rank(h))
                         for h in hubs]
                 title = spec["title"] + (f": {NOUN[spec['unit']]}" if view == "data"
@@ -812,12 +812,19 @@ class Toolbox:
         """The sample hubs ranked by one weather measure in one calendar year."""
         m = weather.METRICS[inp.metric]
         unit = weather.unit(m)
-        start = date(inp.year, 1, 1)
-        end = min(date(inp.year, 12, 31), self.today - timedelta(days=1))
-        if end < start:
-            raise ToolError(f"no records yet for {inp.year}")
         locs = await scores.hubs(self.db, inp.region)
         with_station = [l for l in locs if l.get("station_id")]
+        # One period for every hub, so they're compared over the same days. It ends at the
+        # median hub's last record, not at yesterday: records are loaded, not live, and days
+        # nobody has loaded yet would count as gaps at every station. The median, so one hub
+        # loaded later can't move the end for all the others.
+        lasts = sorted(date.fromisoformat(l["last_obs_date"]) for l in with_station
+                       if l.get("last_obs_date"))
+        loaded_to = lasts[len(lasts) // 2] if lasts else self.today - timedelta(days=1)
+        start = date(inp.year, 1, 1)
+        end = min(date(inp.year, 12, 31), self.today - timedelta(days=1), loaded_to)
+        if end < start:
+            raise ToolError(f"no records yet for {inp.year}")
         rows = {}
         ids = [l["station_id"] for l in with_station]
         for i in range(0, len(ids), 90):  # D1 binds at most 100 parameters
@@ -861,7 +868,7 @@ class Toolbox:
         self.notes.hub_ranks = True
         if end < date(inp.year, 12, 31):
             self.notes.add(self.notes.coverage_gaps, f"{inp.year} is counted to "
-                           f"{end.isoformat()} only.")
+                           f"{end.isoformat()} only, where most hubs' loaded records end.")
         if missing:
             self.notes.add(self.notes.coverage_gaps, f"No {m.label} reports in {inp.year}: "
                            f"{', '.join(missing)}.")

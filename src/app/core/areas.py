@@ -51,8 +51,10 @@ AREA_LABELS = {
 }
 
 # Coasts are compared by their coastal counties only, so inland Texas doesn't make the Gulf
-# look safer. Coastal = FEMA records coastal (tidal) flooding at least once a year: shore and
-# tidal-estuary counties are all above about 1.6, inland and Great Lakes counties near 0.01.
+# look safer. Coastal = FEMA records coastal (tidal) flooding at least once a year. Most shore
+# and tidal-estuary counties are at 1.6 or more and inland ones near 0.01, but a few tidal-river
+# counties sit near the cut (Brevard FL 1.05 in, Lake FL 0.98 and sound-side NC 0.8 out): the
+# cut is our judgement.
 COASTAL_AREAS = ("gulf_coast", "east_coast")
 COASTAL_MIN_CFLD = 1.0
 # Florida's Atlantic-side coastal counties; its other coastal counties face the Gulf (Monroe,

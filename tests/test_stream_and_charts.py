@@ -111,6 +111,30 @@ def test_a_ranking_alone_draws_the_listed_hubs(monkeypatch):
     assert tb.notes.hub_ranks
 
 
+def test_without_a_named_city_each_view_charts_its_own_top_hubs(monkeypatch):
+    """The fake table is in data order and the estimate order is reversed: the estimate
+    chart must still show the estimate's top 10, not the data's."""
+    tb = _ranked_toolbox(monkeypatch, limit=10)
+    tb.finish_charts()
+    data = [c for c in tb.facts.charts if c.view == "data"][0]
+    est = [c for c in tb.facts.charts if c.view == "estimate"][0]
+    assert sorted(b.rank for b in data.bars) == list(range(1, 11))
+    assert sorted(b.rank for b in est.bars) == list(range(1, 11))
+    assert "City11, TX" in [b.label for b in est.bars]  # 12th in the data, 1st in the estimate
+
+
+def test_two_places_with_equal_values_keep_both_charts():
+    """Two cities in one county share their FEMA values: the second chart is not a repeat."""
+    fb = FactBook()
+    for city in ("Los Angeles", "Long Beach"):
+        fb.next_call()
+        bars = [(hz, fb.add(f"{city}: {hz}", v, "events/yr", "data", "published", "x"))
+                for hz, v in (("Tornado", 0.12), ("Hail", 0.4), ("Heavy snow", 0.0))]
+        fb.chart(f"{city}: hazard events per year by hazard", "data", "per year", bars)
+    fb.drop_repeats()
+    assert len(fb.charts) == 2
+
+
 def test_a_ranking_next_to_a_named_city_shows_top_5_and_that_city(monkeypatch):
     tb = _ranked_toolbox(monkeypatch, limit=12)
     tb.notes.places.append({"id": "h10", "name": "City10, TX", "is_hub": True})
