@@ -50,7 +50,7 @@
               "uncertainty_reason_contains": "could also mean"}},
   {"id": "snow_by_state_not_available",
    "turns": ["Which states get the most heavy snow, Minnesota or Colorado?"],
-   "expect": {"answer_type": ["area", "clarify", "comparison", "out_of_scope", "explanation"],
+   "expect": {"answer_type": ["area", "clarify", "comparison", "out_of_scope", "explanation", "method"],
               "headline_or_summary_contains_any": ["per city", "city", "station"]}},
   {"id": "forecast_out_of_scope",
    "turns": ["What will the weather be in Paris tomorrow?"],

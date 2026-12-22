@@ -35,6 +35,7 @@ DISASTER_LIMIT = ("Disaster declarations count only events large enough for a fe
                   "declaration in the county: evidence of past impact, not a frequency. One "
                   "storm can have both an emergency and a major disaster declaration, so "
                   "declarations can outnumber storms.")
+HIGH_UNCERTAINTY_COVERAGE = 0.5  # a station reporting on under half the days: high uncertainty
 SIZEABLE_ALTERNATIVE = 0.25  # a same-name place this share of the chosen one's size is a real doubt
 
 
@@ -65,6 +66,12 @@ class TurnNotes:
     def add(self, bucket: list, text: str) -> None:
         if text and text not in bucket:
             bucket.append(text)
+
+    def coverage(self, text: str, coverage: float | None) -> None:
+        """A station with gaps: a reason always, and high uncertainty under half coverage."""
+        self.add(self.uncertainty, text)
+        if coverage is not None and coverage < HIGH_UNCERTAINTY_COVERAGE:
+            self.high = True
 
 
 def _unit(code: str) -> str:
@@ -176,8 +183,8 @@ class Toolbox:
             code = c["hazard"]
             note = c.get("note")
             if c["status"] == "low_coverage":
-                self.notes.add(self.notes.uncertainty, f"{name}: snow data covers "
-                               f"{c.get('coverage', 0):.0%} of days.")
+                self.notes.coverage(f"{name}: snow data covers {c.get('coverage', 0):.0%} of "
+                                    "days.", c.get("coverage"))
             if c["events_per_year"] is None:
                 self.notes.high = True
                 self.notes.add(self.notes.uncertainty, f"{name}: {c['name'].lower()} is not "
@@ -240,8 +247,8 @@ class Toolbox:
             snow = next((c for c in d.get("components", []) if c["hazard"] == "SNOW"), None)
             if snow and snow["status"] == "low_coverage":
                 row["note"] = snow["note"]
-                self.notes.add(self.notes.uncertainty,
-                               f"{nm}: snow data covers {snow['coverage']:.0%} of days.")
+                self.notes.coverage(f"{nm}: snow data covers {snow['coverage']:.0%} of days.",
+                                    snow["coverage"])
             rows.append(row)
         if table["incomplete"]:
             self.notes.high = True
@@ -402,8 +409,8 @@ class Toolbox:
             self.notes.add(self.notes.uncertainty, f"{nm}: the station reports no values for "
                            f"this in {p['label']}.")
         elif st["coverage"] < 0.9:
-            self.notes.add(self.notes.uncertainty, f"{nm}: the station reported on "
-                           f"{st['coverage']:.0%} of days in {p['label']}.")
+            self.notes.coverage(f"{nm}: the station reported on {st['coverage']:.0%} of days "
+                                f"in {p['label']}.", st["coverage"])
         for lim in weather.STATION_LIMITS:
             self.notes.add(self.notes.limits, lim)
         return {"place": nm, "station": source, "metric": inp.metric, "definition": m.label,

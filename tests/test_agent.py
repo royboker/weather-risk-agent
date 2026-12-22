@@ -283,15 +283,25 @@ def test_a_repeated_call_closes_the_tools():
     assert llm.requests[-1]["contents"][-1]["parts"][-1]["text"] == prompt.FINAL_TURN_LAST
 
 
-def test_still_missing_data_after_the_last_round_is_said_plainly():
-    llm = FakeLLM([call("describe_method", {"topic": "limits"}), more(),
-                   call("describe_method", {"topic": "weights"}), more(),
-                   call("describe_method", {"topic": "sources"}), more("x")])
+def test_still_wanting_data_with_the_tools_closed_is_never_shown_as_an_answer():
+    rounds = [call("describe_method", {"topic": "limits"}), more(),
+              call("describe_method", {"topic": "weights"}), more(),
+              call("describe_method", {"topic": "sources"}), more("x")]
+    # the model complies on the repair: a real answer
+    plain = final({"answer_type": "method", "headline": "The method has limits.",
+                   "data": {"summary": "Some data is missing.", "fact_ids": []}})
+    llm = FakeLLM(rounds + [plain])
     out, _ = run(llm)
     assert out["timings_ms"]["rounds"] == loop.MAX_TOOL_ROUNDS
-    assert llm.requests[-1]["contents"][-1]["parts"][-1]["text"] == prompt.FINAL_TURN_LAST
-    a = out["answer"]
-    assert a.uncertainty.level == "high" and "could not get all the data" in a.uncertainty.reasons[-1]
+    assert out["grounding"].ok and out["grounding"].repaired
+    assert prompt.NO_MORE_TOOLS in out["grounding"].repair_reasons
+    assert out["answer"].headline != "Pending."
+    assert out["answer"].uncertainty.level == "high"
+    assert loop.DATA_SHORT_REASON in out["answer"].uncertainty.reasons
+    # the model still wants data after the repair: the code-built answer, not "Pending."
+    llm = FakeLLM(list(rounds) + [more("x")])
+    out, _ = run(llm)
+    assert out["grounding"].fallback and out["answer"].headline != "Pending."
 
 
 def test_a_wrong_number_gets_one_repair_then_passes():

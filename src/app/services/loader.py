@@ -32,6 +32,11 @@ GEOCODE_URL = ("https://geocoding-api.open-meteo.com/v1/search?name={q}&count=10
 NRI_POINT_URL = (NRI_QUERY_URL + "?geometry={lon},{lat}&geometryType=esriGeometryPoint&inSR=4326"
                  "&spatialRel=esriSpatialRelIntersects&outFields=STCOFIPS,COUNTY,STATEABBRV"
                  "&returnGeometry=false&f=json")
+NRI_BOX_URL = (NRI_QUERY_URL + "?geometry={xmin},{ymin},{xmax},{ymax}"
+               "&geometryType=esriGeometryEnvelope&inSR=4326"
+               "&spatialRel=esriSpatialRelIntersects&outFields=STCOFIPS,COUNTY,STATEABBRV"
+               "&returnGeometry=false&f=json")
+COUNTY_SEARCH_DEG = 0.02  # ~2 km: a coastal point can sit just outside a generalised county shape
 CENSUS_URL = ("https://geocoding.geo.census.gov/geocoder/geographies/coordinates?x={lon}&y={lat}"
               "&benchmark=Public_AR_Current&vintage=Current_Current&layers=Counties&format=json")
 OPENFEMA_URL = ("https://www.fema.gov/api/open/v2/DisasterDeclarationsSummaries?$filter={f}"
@@ -96,6 +101,12 @@ class Loader:
 
         existing = await self.db.first("SELECT * FROM locations WHERE id = ?", loc_id)
         if existing:  # same place reached by a new spelling, e.g. "Chicago" after "Chicago, IL"
+            if not abbr and alternatives:
+                # a hub was loaded with its state, so it has no other-state alternatives yet:
+                # keep the ones this state-less search found ("Kansas City" -> also KS)
+                existing["alternatives"] = json.dumps(alternatives)
+                await self.db.run("UPDATE locations SET alternatives = ? WHERE id = ?",
+                                  existing["alternatives"], loc_id)
             await self.db.run("INSERT OR IGNORE INTO location_aliases (alias, location_id) VALUES (?, ?)",
                               alias, loc_id)
             return await self._cache_hit(existing, is_hub, _ms(t_start))
@@ -172,9 +183,12 @@ class Loader:
     async def _county(self, lat: float, lon: float) -> tuple[str | None, str | None]:
         """County FIPS for a point. FEMA's NRI layer first; the Census geocoder as fallback
         (it works from a laptop but rejects requests from Cloudflare Workers, as does the FCC
-        Area API). If every source errors, nothing is cached: raise so the next ask retries."""
+        Area API, so in production FEMA decides). A point FEMA puts in no county gets a ~2 km
+        box search: one county there is used, none means no county. If the sources error or
+        the box meets several counties with no Census answer, nothing is cached: raise so the
+        next ask retries."""
         target = f"{lat},{lon}"
-        errors = 0
+        errors, nri_empty, box_empty, census_error = 0, False, False, False
         url = NRI_POINT_URL.format(lat=lat, lon=lon)
         try:
             data, ms = await get_json(url)
@@ -186,9 +200,25 @@ class Loader:
                 self._log("nri_point", target, url, "ok", 1, ms)
                 return a["STCOFIPS"], f"{a['COUNTY']}, {a['STATEABBRV']}"
             self._log("nri_point", target, url, "empty", 0, ms)
+            nri_empty = True
         except HttpError as e:
             errors += 1
             self._log("nri_point", target, url, "error", detail=str(e))
+        if nri_empty:  # search a small box; accept it only if it meets exactly one county
+            d = COUNTY_SEARCH_DEG
+            url = NRI_BOX_URL.format(xmin=lon - d, ymin=lat - d, xmax=lon + d, ymax=lat + d)
+            try:
+                data, ms = await get_json(url)
+                found = {f["attributes"]["STCOFIPS"]: f["attributes"]
+                         for f in (data or {}).get("features") or []}
+                self._log("nri_box", target, url, "ok" if len(found) == 1 else "ambiguous"
+                          if found else "empty", len(found), ms)
+                if len(found) == 1:
+                    a = next(iter(found.values()))
+                    return a["STCOFIPS"], f"{a['COUNTY']}, {a['STATEABBRV']}"
+                box_empty = not found
+            except HttpError as e:
+                self._log("nri_box", target, url, "error", detail=str(e))
         url = CENSUS_URL.format(lat=lat, lon=lon)
         try:
             data, ms = await get_json(url)
@@ -199,9 +229,16 @@ class Loader:
             self._log("census", target, url, "empty", 0, ms)
         except (HttpError, KeyError, TypeError) as e:
             errors += 1
+            census_error = True
             self._log("census", target, url, "error", detail=str(e))
         if errors == 2:
             raise DataUnavailable("county lookup failed (FEMA NRI and Census both errored)")
+        if box_empty:  # FEMA: no county at the point or within ~2 km (offshore, say)
+            return None, None
+        if nri_empty and census_error:  # FEMA saw several counties near the point and Census
+            raise DataUnavailable(        # failed: unknown, so nothing is cached
+                "county lookup inconclusive: the point is near several counties in FEMA NRI "
+                "and the Census check failed")
         return None, None  # no county contains this point: reported, not guessed
 
     # ---------- stations ----------

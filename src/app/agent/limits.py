@@ -47,18 +47,18 @@ async def rate_ok(env, key: str) -> bool:
     return bool(res.success)
 
 
-async def check(env, db, headers, admin: bool) -> dict | None:
-    """None if the question may go ahead, else {status, body, retry_after}. The daily cap
-    applies to everyone; the per-address limit is skipped for the admin token (eval runs)."""
+# Calls reserved when a question starts: its usual most (3 tool rounds and 3 final answers).
+# The count is corrected to the real number when the question ends.
+RESERVE_CALLS = 6
+
+
+async def check(env, db, headers, admin: bool) -> dict:
+    """Limits before a question. Returns {"blocked": {status, body, retry_after}} or
+    {"day", "reserved"}. The per-address limit is skipped for the admin token (eval runs);
+    the daily cap applies to everyone and is reserved atomically, so a burst of questions
+    can't all pass on the same old count."""
     cap, per_minute = settings(env)
     day = today_utc()
-    row = await db.first("SELECT gemini_calls FROM usage_daily WHERE day = ?", day)
-    if row and (row.get("gemini_calls") or 0) >= cap:
-        await note_limited(db, day)
-        wait = seconds_to_midnight_utc()
-        return {"status": 429, "retry_after": wait,
-                "body": {"error": "daily_cap", "message": CAP_MESSAGE.format(cap=cap),
-                         "retry_after_s": wait}}
     if not admin:
         try:
             ok = await rate_ok(env, client_key(headers))
@@ -67,11 +67,21 @@ async def check(env, db, headers, admin: bool) -> dict | None:
             ok = True
         if not ok:
             await note_limited(db, day)
-            return {"status": 429, "retry_after": 60,
-                    "body": {"error": "rate_limited",
-                             "message": RATE_MESSAGE.format(n=per_minute),
-                             "retry_after_s": 60}}
-    return None
+            return {"blocked": {"status": 429, "retry_after": 60,
+                                "body": {"error": "rate_limited",
+                                         "message": RATE_MESSAGE.format(n=per_minute),
+                                         "retry_after_s": 60}}}
+    await db.run("INSERT INTO usage_daily (day) VALUES (?) ON CONFLICT(day) DO NOTHING", day)
+    row = await db.first("UPDATE usage_daily SET gemini_calls = gemini_calls + ?, "
+                         "questions = questions + 1 WHERE day = ? AND gemini_calls + ? <= ? "
+                         "RETURNING gemini_calls", RESERVE_CALLS, day, RESERVE_CALLS, cap)
+    if row is None:
+        await note_limited(db, day)
+        wait = seconds_to_midnight_utc()
+        return {"blocked": {"status": 429, "retry_after": wait,
+                            "body": {"error": "daily_cap", "message": CAP_MESSAGE.format(cap=cap),
+                                     "retry_after_s": wait}}}
+    return {"day": day, "reserved": RESERVE_CALLS}
 
 
 async def note_limited(db, day: str) -> None:
@@ -79,8 +89,10 @@ async def note_limited(db, day: str) -> None:
                  "UPDATE SET limited = limited + 1", day)
 
 
-async def record(db, gemini_calls: int) -> None:
-    """Count one question and the model calls it made (tools, final, repair and retries)."""
-    await db.run("INSERT INTO usage_daily (day, gemini_calls, questions) VALUES (?, ?, 1) "
-                 "ON CONFLICT(day) DO UPDATE SET gemini_calls = gemini_calls + "
-                 "excluded.gemini_calls, questions = questions + 1", today_utc(), gemini_calls)
+async def settle(db, gate: dict, gemini_calls: int) -> None:
+    """Replace the reservation with the calls the question really made (tools, final, repair,
+    retries and timed-out attempts). Booked on the day it was reserved."""
+    delta = gemini_calls - gate["reserved"]
+    if delta:
+        await db.run("UPDATE usage_daily SET gemini_calls = MAX(0, gemini_calls + ?) "
+                     "WHERE day = ?", delta, gate["day"])

@@ -87,6 +87,11 @@ def system_prompt(today: date, last_obs_date: str | None) -> str:
                                 last_year=today.year - 1)
 
 
+NO_MORE_TOOLS = ("needs_more_data is true, but no more tools are available: answer with the "
+                 "tool results you have, say what is missing, and set needs_more_data to false")
+
+
 def repair_turn(problems: list[str]) -> str:
     return ("Your answer has problems: " + "; ".join(problems) + ". Return the full answer "
-            "again in the JSON schema, using only the tool results above.")
+            "again in the JSON schema, using only the tool results above. No more tools are "
+            "available, so needs_more_data must be false.")

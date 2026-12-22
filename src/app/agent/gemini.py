@@ -33,7 +33,8 @@ class Gemini:
 
     async def generate(self, system: str, contents: list, tools: list | None = None,
                        schema: dict | None = None, thinking: int | None = None) -> dict:
-        """One generateContent call; one retry on 429/5xx, an empty answer or a timeout.
+        """One generateContent call; one retry on 429/5xx, a failed fetch, a reply that is not
+        JSON, an empty answer or a timeout; then GeminiError (never a bare exception).
         Returns the first candidate's content (sent back verbatim later, because it carries
         thought signatures)."""
         body: dict = {"systemInstruction": {"parts": [{"text": system}]}, "contents": contents}
@@ -62,11 +63,23 @@ class Gemini:
                 entry.update(ms=ms, status="timeout")
                 last = f"no answer within {self.timeouts[kind]:g} s"
                 continue  # try again at once
+            except Exception as e:  # the fetch itself failed (e.g. "Network connection lost")
+                ms = int((time.perf_counter() - t0) * 1000)
+                self.ms += ms
+                entry.update(ms=ms, status="network_error")
+                last = f"request failed: {type(e).__name__}: {str(e)[:200]}"
+                await asyncio.sleep(1.0)
+                continue
             ms = int((time.perf_counter() - t0) * 1000)
             self.ms += ms
             entry.update(ms=ms, status=status)
             if status == 200:
-                data = json.loads(text)
+                try:
+                    data = json.loads(text)
+                except ValueError:
+                    entry["status"] = "bad_json"
+                    last = f"the model service sent a reply that is not JSON: {text[:120]}"
+                    continue
                 u = data.get("usageMetadata") or {}
                 entry.update(prompt_tokens=u.get("promptTokenCount"),
                              thought_tokens=u.get("thoughtsTokenCount"),

@@ -450,3 +450,55 @@ These become eval cases in Stage 6.
 - The rest is Gemini's response time. It changes a lot over the day: the final call took 3–18 s in run 1 and 5–29 s in run 2 (Gemini was slower then). It barely depends on output length: 152 output tokens once took 13.7 s, 1,211 took 9.2 s.
 - Our own code (D1 and tools) takes about 1 s per question.
 - So about 10 s is reached when Gemini is fast (Denver 9.1–10.4 s) but is not guaranteed. The UI needs a real loading state.
+
+## 12. Code review fixes (22 Dec)
+
+A review of the six commits found 14 problems. All are fixed, each with a test in `tests/test_review_fixes.py` or `tests/test_agent.py`. One more was found by the eval run and is fixed too.
+
+**Answers**
+- The model can ask for more data after the last tool round. Its placeholder answer is never shown: it goes back for one repair ("no more tools; answer with what you have"), then to the code-built answer. Code then sets the uncertainty to high, with its own sentence; the model's `missing` text is not checked, so it is not shown.
+- Numbers with a unit glued on (`3x`, `12cm`, `45mph`) are now checked. Ordinals (`3rd`) and ids (`USW00003017`, `t1.f5`) are still skipped.
+- Month-name dates ("May 17, 2024", "9 October 2023") are not read as figures. A day-first date needs its year, so "26 may differ" keeps its 26.
+- Numbers in a fact's label and note are allowed: they are written by code, like the "87%" station coverage.
+- Follow-up suggestions are checked. Code drops one with an unchecked number or a removed term instead of spending a repair on it.
+
+**Unit check**
+- Bare "flood" or "flooding" counts as inland flood.
+- "events rather than event-days", "not event-days" or "not counted in event-days" is a contrast, not a use. Only these fixed phrases right before the unit count: "more than 9 hail event-days" is still caught.
+- "vs." and "e.g." don't end a clause. This came from the eval run: a Miami vs Houston answer failed the unit check twice and fell back. The rejected text was not kept, so the cause is a reconstruction: "5.14 vs. 4 event-days" is tied to the next hazard, coastal flood, and the same wording passes now. Rejected answers are now written to the Worker log, so the next one can be read.
+
+**Uncertainty**
+- A station that reports on fewer than half the days makes the uncertainty high.
+
+**Gemini client**
+- A failed fetch or a reply that is not JSON is retried once, then raised as GeminiError, which gives a 503 with a clear message. Before this it was an unhandled 500.
+- The 503 body carries the model-call trace.
+- A rejected answer's text is written to the Worker log.
+
+**Limits**
+- The daily cap is reserved before a question runs: 6 calls, in one `UPDATE ... WHERE gemini_calls + 6 <= cap`. The count is corrected to the real number when the question ends.
+- Before this, several questions sent at once could all pass on the same old count.
+
+**Sessions**
+- The turn number is taken from the database inside the insert. Two answers saved at once in one session keep both turns; before, one overwrote the other.
+- A session id the server did not issue gets a new id.
+
+**Places**
+- A state-less question for a hub that was loaded with its state ("Kansas City") now stores the other-state alternatives. The answer gives the assumption and the KS uncertainty.
+- Migration `0003` drops the old cached state-less aliases, so they are searched once more.
+
+**Counties**
+- A point FEMA puts in no county gets a ~2 km box search: one county there is used, none means no county. This goes beyond the review finding: the Census fallback always fails from Workers (the source log shows 1 Census call, an error, against 34 FEMA hits), so FEMA has to decide.
+- If the box meets several counties and Census fails, the county is unknown and is not cached; the next ask retries.
+
+**Stations**
+- Temperatures count as reported only if their record reaches 2025. A station whose temperatures stopped in 1990 no longer uses up one of the 3 download tries.
+
+**Eval runs after the fixes**
+- Run 1: 8/11. Miami vs Houston fell back on the "vs." unit false positive above. The follow-up case got a 503 after 30.4 s, two 15 s tool-call timeouts on its first turn (a Gemini stall; usage shows 2 calls). The snow-by-state case answered as `method` (explained below). Its results file was overwritten by run 2.
+- The snow-by-state case now also accepts the `method` answer type. The model answered "heavy snow is only measured per station, not per state" through `describe_method`, which is the behaviour the case checks.
+- The usage table matched the calls: 306 → 329 calls and 124 → 135 questions, for 21 eval calls and 2 manual calls. So the reservation and its correction add up on D1.
+- Run 2 (`evals/results/after_review_fixes.json`): 11/11, 22 Gemini calls, no repairs, median 17.8 s (Gemini 17.3 s, our code 0.7 s).
+- A second review then tightened four of the fixes: the contrast phrases, the day-first dates, the high uncertainty after a "no more tools" repair, and FEMA deciding "no county" because Census fails on Workers.
+- Run 3 (`evals/results/after_review_fixes_final.json`): 11/11, 23 calls, median 17.9 s (Gemini 16.9 s, our code 0.9 s). Miami vs Houston needed one repair for the unit check, and the repaired text is correct. Only fallbacks are logged, so it is not known whether the first draft was a real unit error.
+- The time is Gemini's: the final call takes 10–25 s at this hour.

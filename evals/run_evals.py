@@ -144,8 +144,8 @@ def main() -> int:
         cases = [c for c in cases if c["id"] in keep]
     results, total_ok = [], 0
     for case in cases:
-        sid, status, resp, secs = None, 0, {}, 0.0
-        for msg in case["turns"]:
+        sid, status, resp, secs, turn = None, 0, {}, 0.0, 0
+        for turn, msg in enumerate(case["turns"], 1):
             status, resp, secs = ask(args.base, token, msg, sid)
             sid = resp.get("session_id", sid)
             if status != 200:
@@ -166,6 +166,7 @@ def main() -> int:
             if not passed:
                 print(f"      x {name}  {detail}")
         results.append({"id": case["id"], "ok": ok, "seconds": round(secs, 1), "status": status,
+                        "turn": turn, "error": resp.get("error"),
                         "checks": [{"name": n, "ok": p, "detail": d} for n, p, d in checks],
                         "headline": (resp.get("answer") or {}).get("headline"),
                         "tools": [t["name"] for t in resp.get("tools", [])],

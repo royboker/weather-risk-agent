@@ -23,6 +23,8 @@ LATER_ROUND_THINKING = 256
 # Choosing tools: at the default level the first call used 677-1,415 thought tokens and took
 # 6-21 s, the slowest step once the extra round was gone. A cap keeps it to a few seconds.
 FIRST_ROUND_THINKING = 512
+DATA_SHORT_REASON = ("The agent wanted more data than it could fetch in one question, so this "
+                     "answer may be incomplete.")
 TOOL_TO_TYPE = {"rank_hubs": "ranking", "place_score": "explanation",
                 "compare_places": "comparison", "weather_stat": "weather_stat",
                 "area_hazard": "area", "investment_shortlist": "shortlist",
@@ -71,7 +73,7 @@ def build_answer(ans: AgentAnswer, g: dict, toolbox) -> ChatAnswer:
         estimate=est,
         assumptions=list(dict.fromkeys(ans.assumptions + notes.assumptions)),
         limits=limits, unknowns=unknowns, uncertainty=_uncertainty(notes),
-        follow_ups=ans.follow_ups[:3])
+        follow_ups=g.get("follow_ups", ans.follow_ups)[:3])
 
 
 def fallback_answer(toolbox, reason: str) -> ChatAnswer:
@@ -147,6 +149,7 @@ async def run_turn(llm, toolbox, question: str, history: list[dict], today,
     tools_open = not repeated  # even with no call yet, the final answer may ask for data
     answer, g, problems, repaired, text = None, None, [], False, prompt.FINAL_TURN
     repair_reasons: list[str] = []
+    data_short = False  # the model still wanted data when no more tools were allowed
     while True:
         if not tools_open or rounds >= MAX_TOOL_ROUNDS:
             text = prompt.FINAL_TURN_LAST if text == prompt.FINAL_TURN else text
@@ -178,22 +181,30 @@ async def run_turn(llm, toolbox, question: str, history: list[dict], today,
             continue
         if answer is not None:
             g = grounding.check(answer, toolbox.facts.facts, question, toolbox.allowed_numbers)
-            problems = g["repair"]
+            problems = list(g["repair"])
+            if answer.needs_more_data:  # tools closed: its fields were written as "not shown"
+                problems.append(prompt.NO_MORE_TOOLS)
+                data_short = True
         if not problems or repaired:
             break
         repaired, parts, text = True, [], prompt.repair_turn(problems)
+        tools_open = False  # a repair fixes the answer; it does not fetch more data
         repair_reasons = list(problems)
 
     if answer is not None and not problems:
         chat = build_answer(answer, g, toolbox)
-        if answer.needs_more_data:  # the last final still wanted data: say so
+        if data_short:  # set by code, in code's words: the model's 'missing' text is unchecked
             chat.uncertainty.level = "high"
-            chat.uncertainty.reasons.append("The agent could not get all the data it needed"
-                                            + (f": {answer.missing}" if answer.missing else "."))
+            chat.uncertainty.reasons.append(DATA_SHORT_REASON)
         ground = Grounding(ok=True, dropped_fact_ids=g["dropped"], moved=g["moved"],
                            problems=g["fixes"], repaired=repaired,
                            repair_reasons=repair_reasons)
     else:
+        if answer is not None:  # in the Worker log, so a rejected answer can be read later
+            print("answer rejected: " + json.dumps({
+                "problems": problems, "headline": answer.headline,
+                "data": answer.data.summary,
+                "estimate": answer.estimate.summary if answer.estimate else None}))
         chat = fallback_answer(toolbox, "the model's answer did not pass the checks: "
                                + "; ".join(problems)[:300])
         ground = Grounding(ok=False, unmatched_numbers=(g or {}).get("unmatched", []),

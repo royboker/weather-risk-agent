@@ -14,10 +14,19 @@ from app.core.assumptions import (HAZARDS, HEAVY_SNOW_MM, LOW_COVERAGE, SHORTLIS
                                   SNOW_THRESHOLDS_MM, WORTH_A_LOOK_MIN_GAP)
 from app.core.weather import METRICS
 
-# 2025-01-01, 2025-01, 1/2/2025: dates, stripped before numbers are read
-_DATE = re.compile(r"\b\d{4}-\d{2}(?:-\d{2})?\b|\b\d{1,2}/\d{1,2}/\d{2,4}\b")
-# a number not glued to letters or digits: skips station ids (USW00003017) and ordinals (3rd)
-_NUM = re.compile(r"(?<![\w.])(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?(?![\w])")
+_MONTH = (r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|"
+          r"sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b\.?")
+# Dates are stripped before numbers are read: 2025-01-01, 2025-01, 1/2/2025, May 17, 2024,
+# May 17 and 17 May 2024 (the day is not a figure; years are allowed anyway). Day-first needs
+# the year, so "26 may differ" keeps its 26.
+_DATE = re.compile(r"\b\d{4}-\d{2}(?:-\d{2})?\b|\b\d{1,2}/\d{1,2}/\d{2,4}\b|"
+                   rf"\b{_MONTH}\s+\d{{1,2}}(?:st|nd|rd|th)?\b(?:,?\s+\d{{4}}\b)?|"
+                   rf"\b\d{{1,2}}(?:st|nd|rd|th)?\s+{_MONTH},?\s+\d{{4}}\b",
+                   re.IGNORECASE)
+# A number not preceded by letters, digits or a point: skips station ids (USW00003017) and
+# fact ids (t1.f5). It is read even when a unit is glued on (3x, 12cm, 45mph); only ordinals
+# (3rd, 21st) are skipped.
+_NUM = re.compile(r"(?<![\w.])(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?(?!\d)(?!(?:st|nd|rd|th)\b)")
 # Matched only as the old metric names, not the word "disruption" in general.
 REMOVED_TERMS = ("disruption days", "disruption-days", "days of disruption", "p_affected",
                  "days_down", "chance the hub is hit", "probability the hub is hit",
@@ -27,16 +36,25 @@ REMOVED_TERMS = ("disruption days", "disruption-days", "days of disruption", "p_
 # Only these two FEMA hazards are counted in event-days; the others are events, snow is days.
 EVENT_DAY_HAZARDS = {"ice storm", "inland flood"}
 _HAZARD = re.compile(r"\b(ice[- ]storms?|inland[- ]flood(?:s|ing)?|coastal[- ]flood(?:s|ing)?|"
-                     r"hail(?:storms?)?|strong[- ]winds?|winds?|tornado(?:e?s)?|hurricanes?|"
-                     r"heavy[- ]snow|snow(?:fall)?)\b")
+                     r"flood(?:s|ing)?|hail(?:storms?)?|strong[- ]winds?|winds?|tornado(?:e?s)?|"
+                     r"hurricanes?|heavy[- ]snow|snow(?:fall)?)\b")
+# "counted in events rather than event-days": the unit is being contrasted, not used
+# Only fixed phrases right before the unit; "more than 9 hail event-days" is still checked.
+_CONTRAST = re.compile(r"\b(?:rather than|instead of|not|never|"
+                       r"(?:not|never) (?:counted|measured|reported|given|expressed) (?:in|as)|"
+                       r"not (?:in|as))\s+$")
 _EVENT_DAYS = re.compile(r"\bevent[- ]days?\b")
-_CLAUSE_END = re.compile(r"[,;:]|\.(?=\s|$)")
+# a comma, semicolon, colon or full stop ends a clause; the point in "vs." or "e.g." does not
+# ("5.14 vs. 4 event-days" is one clause about inland flood)
+_CLAUSE_END = re.compile(r"[,;:]|(?<!\bvs)(?<!\bv)(?<!\be\.g)(?<!\bi\.e)(?<!\bapprox)"
+                         r"(?<!\bavg)(?<!\bincl)\.(?=\s|$)")
 
 
 def _hazard_name(token: str) -> str:
     t = token.replace("-", " ")
     for prefix, name in (("ice storm", "ice storm"), ("inland flood", "inland flood"),
-                         ("coastal flood", "coastal flood"), ("hail", "hail"),
+                         ("coastal flood", "coastal flood"), ("flood", "inland flood"),
+                         ("hail", "hail"),
                          ("tornado", "tornado"), ("hurricane", "hurricane")):
         if t.startswith(prefix):
             return name
@@ -54,6 +72,8 @@ def unit_problems(text: str) -> list[str]:
     inland flood"), else the nearest one before it, else the first one after it."""
     t, out = (text or "").lower(), []
     for m in _EVENT_DAYS.finditer(t):
+        if _CONTRAST.search(t[max(0, m.start() - 40):m.start()]):
+            continue
         start = max((b.end() for b in _CLAUSE_END.finditer(t, 0, m.start())), default=0)
         nxt = _CLAUSE_END.search(t, m.end())
         end = nxt.start() if nxt else len(t)
@@ -107,8 +127,10 @@ def _matches(x: float, decimals: int, allowed: set[float]) -> bool:
 def allowed_numbers(facts: dict[str, Fact], question: str,
                     extra: set[float] = frozenset()) -> set[float]:
     allowed = {f.value for f in facts.values() if f.value is not None} | set(extra)
-    # numbers in a fact's own unit, e.g. the 31 in "rank of 31" (30 hubs + a non-hub place)
-    allowed |= {v for f in facts.values() for _, v, _ in numbers_in(f.unit)}
+    # numbers in a fact's own unit, label and note, all written by code: the 31 in "rank of
+    # 31" (30 hubs + a non-hub place), the 5 in "5-second gust", the 87% station coverage
+    allowed |= {v for f in facts.values() for part in (f.unit, f.label, f.note or "")
+                for _, v, _ in numbers_in(part)}
     allowed |= settings_numbers()
     allowed |= {v for _, v, _ in numbers_in(question)}
     allowed |= {float(y) for y in range(1950, 2031)}
@@ -142,6 +164,14 @@ def check(answer: AgentAnswer, facts: dict[str, Fact], question: str,
             if not _matches(value, dec, allowed) and token not in unmatched:
                 unmatched.append(token)
 
+    # Follow-up suggestions are not facts: code drops any with an unchecked number or a
+    # removed term instead of spending a repair on them.
+    follow_ups, dropped_follow_ups = [], []
+    for f in answer.follow_ups:
+        bad = (any(not _matches(v, d, allowed) for _, v, d in numbers_in(f))
+               or any(t in f.lower() for t in REMOVED_TERMS) or unit_problems(f))
+        (dropped_follow_ups if bad else follow_ups).append(f)
+
     repair = []
     if unmatched:
         repair.append("these numbers match no tool result in this turn: " + ", ".join(unmatched)
@@ -159,5 +189,9 @@ def check(answer: AgentAnswer, facts: dict[str, Fact], question: str,
     fixes = []
     if answer.estimate and "our estimate" not in answer.estimate.summary.lower():
         fixes.append("estimate summary labelled 'Our estimate' by code")
+    if dropped_follow_ups:
+        fixes.append(f"{len(dropped_follow_ups)} follow-up suggestion(s) dropped by code: "
+                     + "; ".join(dropped_follow_ups)[:200])
     return {"data_facts": data_facts, "estimate_facts": est_facts, "dropped": dropped,
-            "moved": moved, "unmatched": unmatched, "repair": repair, "fixes": fixes}
+            "moved": moved, "unmatched": unmatched, "repair": repair, "fixes": fixes,
+            "follow_ups": follow_ups}

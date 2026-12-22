@@ -203,37 +203,43 @@ async def chat(request: Request, body: ChatRequest,
     """One question to the agent. Limits first (per address, and the daily cap on model
     calls), then the tool loop, the checks, and the session."""
     env, db = request.scope["env"], _db(request)
-    blocked = await limits.check(env, db, request.headers, _is_admin(request, x_admin_token))
-    if blocked:
-        return JSONResponse(blocked["body"], status_code=blocked["status"],
-                            headers={"Retry-After": str(blocked["retry_after"])})
+    gate = await limits.check(env, db, request.headers, _is_admin(request, x_admin_token))
+    if "blocked" in gate:
+        b = gate["blocked"]
+        return JSONResponse(b["body"], status_code=b["status"],
+                            headers={"Retry-After": str(b["retry_after"])})
     t0 = time.perf_counter()
-    sid = body.session_id or sessions.new_id()
-    history, context, turns_so_far = await sessions.load(db, sid)
-    today = datetime.now(timezone.utc).date()
-    last_obs = await db.first("SELECT MAX(last_obs_date) AS d FROM locations WHERE is_hub = 1")
     model = getattr(env, "GEMINI_MODEL", None) or "gemini-3.8-flash"
     llm = Gemini(str(env.GEMINI_API_KEY), str(model))
-    toolbox = Toolbox(db, today, lambda d: Loader(d, today))
     try:
-        out = await run_turn(llm, toolbox, body.message, history, today,
-                             (last_obs or {}).get("d"), context)
-    except GeminiError as e:
-        print(f"gemini failed: {e}")
-        return JSONResponse({"error": "model_unavailable", "session_id": sid,
-                             "message": "The language model is not answering right now. "
-                                        "Please try again in a minute; the data endpoints "
-                                        "still work."}, status_code=503)
+        sid = body.session_id or sessions.new_id()
+        history, context, exists = await sessions.load(db, sid)
+        if body.session_id and not exists:
+            sid = sessions.new_id()  # session ids are made by the server, never chosen
+        today = datetime.now(timezone.utc).date()
+        last_obs = await db.first("SELECT MAX(last_obs_date) AS d FROM locations "
+                                  "WHERE is_hub = 1")
+        toolbox = Toolbox(db, today, lambda d: Loader(d, today))
+        try:
+            out = await run_turn(llm, toolbox, body.message, history, today,
+                                 (last_obs or {}).get("d"), context)
+        except GeminiError as e:
+            print(f"gemini failed: {e}")
+            return JSONResponse({"error": "model_unavailable", "session_id": sid,
+                                 "message": "The language model is not answering right now. "
+                                            "Please try again in a minute; the data endpoints "
+                                            "still work.",
+                                 "model_calls": llm.trace}, status_code=503)
+        ms = int((time.perf_counter() - t0) * 1000)
+        resp = ChatResponse(session_id=sid, answer=out["answer"], grounding=out["grounding"],
+                            tools=out["traces"], timings_ms={**out["timings_ms"], "request": ms},
+                            model=str(model), model_calls=llm.trace)
+        await sessions.save(db, sid, body.message, resp.answer.model_dump(mode="json"),
+                            toolbox.notes.places, [t.model_dump() for t in out["traces"]],
+                            out["grounding"].ok, ms)
+        return resp
     finally:
-        await limits.record(db, llm.calls)
-    ms = int((time.perf_counter() - t0) * 1000)
-    resp = ChatResponse(session_id=sid, answer=out["answer"], grounding=out["grounding"],
-                        tools=out["traces"], timings_ms={**out["timings_ms"], "request": ms},
-                        model=str(model), model_calls=llm.trace)
-    await sessions.save(db, sid, turns_so_far + 1, body.message,
-                        resp.answer.model_dump(mode="json"), toolbox.notes.places,
-                        [t.model_dump() for t in out["traces"]], out["grounding"].ok, ms)
-    return resp
+        await limits.settle(db, gate, llm.calls)
 
 
 @app.post("/api/admin/limiter-check")
