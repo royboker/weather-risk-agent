@@ -93,7 +93,7 @@
   - nothing refreshes station_data / last_obs_date yet (needed by the Stage 7 alert)
   - Boise, Springfield and Atlantis are cached in prod, so use a new city for a live demo
 
-## Stage 2: hub scoring in two views. DONE (commit 4c26b7e; tornado/hurricane record label fix not committed yet)
+## Stage 2: hub scoring in two views. DONE (commits 4c26b7e, 3edf06a)
 - **Change (22 Dec):** the hit-chance model is removed everywhere. Facility data is unknown; only how often each hazard happens in the area is known.
 - **Data view (main):** hazard events per year in the hub's area, a plain sum with no weights.
   - Snow: days with >= 10 cm of snow at the hub's NOAA station, 2016-2025 (complete years only).
@@ -147,7 +147,16 @@
   - The score is frozen: complete years 2016-2025 plus static FEMA data cannot change until 2027, so diffing score snapshots would never fire.
   - The alert will use the rolling 365 days to last_obs_date instead (the Q3 answer): heavy-snow days and other NOAA counts against the hub's 2016-2025 baseline, snapshotted after each data refresh.
 
-## Stage 3: agent + API. DESIGN for review (docs/stage3-agent-design.md), no code yet
+## Stage 3: agent + API. DONE and deployed (22 Dec)
+- **Design fixes from the review (22 Dec), all built:**
+  1. Limits on the public URL: 6 questions a minute per address (Workers Rate Limiting binding, address hashed) and a global cap of 1,500 Gemini calls a day (D1 `usage_daily`); 429 with a clear message and Retry-After. Both numbers are our choice.
+  2. No assignment example (Dallas or any other) in the system prompt or tool texts; the rules are general, and a test checks the declarations.
+  3. Numbers come only from this turn's tool results; follow-ups call the tools again (the prompt and the number check agree).
+  4. The number check also allows numbers from the user's question, our settings (10 cm, the weights, thresholds) and years.
+  5. compare_places and area_hazard return the difference and the ratio as facts; Gemini does not calculate.
+- **Built (22 Dec):** agent/models.py, facts.py, grounding.py, prompt.py, gemini.py, tools.py, loop.py, limits.py, sessions.py; core/areas.py, compare.py, weather.py; `POST /api/chat`, `GET /api/chat/{session_id}`, admin `POST /api/admin/limiter-check`. 68 tests pass.
+- **Live checks (deployed):** Denver 2025 26/364 = 7.1%; Miami vs Houston 6.55 vs 9.09 with differences and ratios; Dallas data #3 (hail, inland flood, strong wind), estimate #13 (8-14); Midwest winter Minneapolis, Detroit, Milwaukee; tornado eastern US 0.228 vs Texas 0.525 (20.4% vs 40.8%, 806 and 254 counties); shortlist + worth a look; a follow-up ("the second one") resolved from the session; out of scope declined; a new city (Tampa) loaded end to end. All grounded without fallback.
+- **Speed:** thinking budgets (final 1,024 tokens, later tool rounds 256) took typical answers from 30-57 s to 15-20 s; "low" thinking level is not a cap.
 - **Flow:** `POST /api/chat` -> tools phase (no schema) -> guard (6 rounds, repeated call) -> final request with the `AgentAnswer` schema and no tools -> code checks -> one repair -> code-built fallback.
 - **Pydantic everywhere:**
   - tool inputs, from which the Gemini declarations are generated and against which the arguments are validated

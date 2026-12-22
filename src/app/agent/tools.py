@@ -1,0 +1,590 @@
+"""The agent's tools. Each one validates its input with Pydantic, runs deterministic code (the
+Stage 1-2 services), and returns compact results whose numbers are facts with ids. Any
+failure comes back to Gemini as a tool error, never as a 500."""
+
+import json
+import time
+import traceback
+from datetime import date
+
+from pydantic import ValidationError
+
+from app.agent import models as M
+from app.agent import grounding
+from app.agent.facts import FactBook, display
+from app.core import areas, compare, scoring, weather
+from app.core.assumptions import (BY_HAZARD, GROUPS, LIMITS, SCORE_END, SCORE_START,
+                                  SHORTLIST_SIZE, UNKNOWNS)
+from app.services import scores
+
+WINDOW = f"{SCORE_START.isoformat()}..{SCORE_END.isoformat()}"
+FEMA = "FEMA National Risk Index (Dec 2025)"
+EST_SOURCE = "Our estimate: FEMA/NOAA counts x our severity weights (see describe_method)"
+SUM_SOURCE = "FEMA National Risk Index (county) + NOAA station heavy-snow days, summed by code"
+FEMA_SUM_SOURCE = "FEMA National Risk Index (county), summed by code"
+FEMA_PERIODS = "FEMA period of record per hazard"
+
+
+def _sum(hazards) -> tuple[str, str]:
+    """(source, period) for a total: snow comes from NOAA over the scoring window, the FEMA
+    hazards over their own periods of record."""
+    if hazards is None or "SNOW" in hazards:
+        return SUM_SOURCE, f"snow {WINDOW}; FEMA hazards over their periods of record"
+    return FEMA_SUM_SOURCE, FEMA_PERIODS
+DISASTER_LIMIT = ("Disaster declarations count only events large enough for a federal "
+                  "declaration in the county: evidence of past impact, not a frequency. One "
+                  "storm can have both an emergency and a major disaster declaration, so "
+                  "declarations can outnumber storms.")
+SIZEABLE_ALTERNATIVE = 0.25  # a same-name place this share of the chosen one's size is a real doubt
+
+
+# Short period labels for facts. The long record notes (core/assumptions.py) stay in
+# describe_method and the docs; a short label can't be compressed into a false claim.
+RECORD = {"SNOW": "2016-2025, one NOAA station", "ISTM": "FEMA record, 68 years",
+          "HRCN": "FEMA period of record, varies by county",
+          "IFLD": "FEMA record, 28 years", "CFLD": "FEMA model, no period of record",
+          "TRND": "FEMA period of record, varies by county", "HAIL": "FEMA record, 38 years",
+          "SWND": "FEMA record, 38 years"}
+
+
+class ToolError(Exception):
+    pass
+
+
+class TurnNotes:
+    """Must-say items that code adds to the answer, whatever the model writes."""
+
+    def __init__(self):
+        self.assumptions: list[str] = []
+        self.limits: list[str] = []
+        self.uncertainty: list[str] = []
+        self.high = False
+        self.unknowns = False
+        self.places: list[dict] = []
+
+    def add(self, bucket: list, text: str) -> None:
+        if text and text not in bucket:
+            bucket.append(text)
+
+
+def _unit(code: str) -> str:
+    return {"SNOW": "days/yr", "ISTM": "event-days/yr", "IFLD": "event-days/yr"}.get(code,
+                                                                                    "events/yr")
+
+
+def _name(loc: dict) -> str:
+    return f"{loc['city']}, {loc['state']}"
+
+
+def _group_label(groups) -> str:
+    return "" if not groups else " (" + ", ".join(groups) + ")"
+
+
+class Toolbox:
+    def __init__(self, db, today: date, loader_factory, facts: FactBook | None = None):
+        self.db, self.today, self.loader_factory = db, today, loader_factory
+        self.facts = facts or FactBook()
+        self.notes = TurnNotes()
+        self.used: list[str] = []
+        self.allowed_numbers: set[float] = set()  # beyond facts: method text quoted by a tool
+
+    # ---------- dispatch ----------
+
+    async def run(self, name: str, args: dict) -> tuple[dict, M.ToolTrace]:
+        t0 = time.perf_counter()
+        self.facts.next_call()
+        spec = M.TOOL_DESCRIPTIONS.get(name)
+        error = None
+        if spec is None:
+            result = {"error": f"unknown tool '{name}'"}
+        else:
+            try:
+                inp = spec[0].model_validate(args or {})
+            except ValidationError as e:
+                details = [f"{'.'.join(str(x) for x in err['loc']) or 'input'}: {err['msg']}"
+                           for err in e.errors()]
+                result = {"error": "invalid arguments", "details": details}
+            else:
+                try:
+                    result = await getattr(self, name)(inp)
+                    self.used.append(name)
+                except (ToolError, ValueError) as e:
+                    result = {"error": str(e)}
+                except Exception as e:  # never a 500: Gemini gets the error and can say so
+                    print(f"tool {name} failed: {traceback.format_exc()[-1500:]}")
+                    result = {"error": f"internal error in {name} ({type(e).__name__})"}
+        if "error" in result:
+            error = result["error"]
+        trace = M.ToolTrace(name=name, args=args or {}, ok=error is None,
+                            ms=int((time.perf_counter() - t0) * 1000), error=error)
+        return result, trace
+
+    # ---------- shared helpers ----------
+
+    async def _resolve(self, place: M.Place) -> dict:
+        try:
+            out = await self.loader_factory(self.db).ensure_location(place.city, place.state)
+        except Exception as e:
+            kind = type(e).__name__
+            if kind == "LocationNotFound":
+                raise ToolError(str(e)) from e
+            if kind == "DataUnavailable":
+                raise ToolError(f"a data source is unavailable right now: {e}") from e
+            raise
+        loc = out["location"]
+        alts = loc.get("alternatives") or []
+        if not place.state and alts:
+            others = ", ".join(f"{a['city']}, {a['state']}" for a in alts[:3])
+            self.notes.add(self.notes.assumptions,
+                           f"'{place.city}' read as {_name(loc)}, the largest US place with that "
+                           f"name (others: {others}).")
+            pop = loc.get("population") or 0
+            big = [a for a in alts if not pop or (a.get("population") or 0)
+                   >= SIZEABLE_ALTERNATIVE * pop]
+            if big:
+                self.notes.add(self.notes.uncertainty, f"'{place.city}' could also mean "
+                               f"{big[0]['city']}, {big[0]['state']}.")
+        self.notes.places.append({"id": loc["id"], "name": _name(loc),
+                                  "is_hub": bool(loc.get("is_hub"))})
+        return loc
+
+    def _hub_limits(self, hazards: tuple | None) -> None:
+        for i in (0, 1, 2, 3):
+            self.notes.add(self.notes.limits, LIMITS[i])
+        if hazards is None or "SNOW" in hazards:
+            self.notes.add(self.notes.limits, LIMITS[4])
+
+    def _fema_source(self, code: str, loc: dict) -> str:
+        if code == "SNOW":
+            return f"NOAA GHCN-Daily, station {loc.get('station_id')}"
+        return f"{FEMA}, county {loc.get('county_name')}"
+
+    def _component_facts(self, name: str, loc: dict, comps: list[dict],
+                         with_chance: bool) -> list[dict]:
+        out = []
+        for c in comps:
+            code = c["hazard"]
+            note = c.get("note")
+            if c["status"] == "low_coverage":
+                self.notes.add(self.notes.uncertainty, f"{name}: snow data covers "
+                               f"{c.get('coverage', 0):.0%} of days.")
+            if c["events_per_year"] is None:
+                self.notes.high = True
+                self.notes.add(self.notes.uncertainty, f"{name}: {c['name'].lower()} is not "
+                               "available, so the total is incomplete.")
+            out.append(self.facts.add(f"{name}: {c['name'].lower()}", c["events_per_year"],
+                                      _unit(code), "data",
+                                      "measured" if code == "SNOW" else "published",
+                                      self._fema_source(code, loc), RECORD[code], note))
+            if with_chance and c["events_per_year"] is not None:
+                out.append(self.facts.add(
+                    f"{name}: chance of at least one {c['name'].lower()} "
+                    f"{'day' if code in ('SNOW', 'ISTM', 'IFLD') else 'event'} in a year",
+                    areas.chance(c["events_per_year"]), "%", "data", "computed",
+                    self._fema_source(code, loc), RECORD[code],
+                    "1 - e^(-yearly frequency), assuming independent events"))
+        if with_chance:
+            self.notes.add(self.notes.assumptions, "Chances are computed as 1 - e^(-yearly "
+                           "frequency): at least one event in a year, assuming independent events.")
+        return out
+
+    # ---------- tools ----------
+
+    async def rank_hubs(self, inp: M.RankHubs) -> dict:
+        groups = list(inp.hazard_groups) or None
+        hazards = scoring.group_hazards(groups)
+        table = await scores.rank_hubs(self.db, inp.region, groups, inp.sort,
+                                       with_sensitivity=True, with_components=True)
+        n = len(table["hubs"])
+        gl = _group_label(groups)
+        src, period = _sum(hazards)
+        where = f" {inp.region}" if inp.region else ""
+        rows = [{"facts": [self.facts.add(f"hubs ranked{where}{gl}", n, "hubs", "data",
+                                          "computed", "company hub list")]}]
+        for h in table["hubs"][:inp.limit]:
+            nm, d, e = f"{h['city']}, {h['state']}", h["data"], h["estimate"]
+            fs = [self.facts.add(f"{nm}: data rank among{where} hubs{gl}", d["rank"],
+                                 f"rank of {n}", "data", "computed", src, period),
+                  self.facts.add(f"{nm}: hazard events per year{gl}", d["events_per_year"],
+                                 "events/yr", "data", "computed", src, period)]
+            for x in d["drivers"]:
+                fs.append(self.facts.add(f"{nm}: {x['name'].lower()}", x["events_per_year"],
+                                         _unit(x["hazard"]), "data",
+                                         "measured" if x["hazard"] == "SNOW" else "published",
+                                         self._fema_source(x["hazard"], h),
+                                         RECORD[x["hazard"]]))
+            fs += [self.facts.add(f"{nm}: our estimate rank{gl}", e["rank"], f"rank of {n}",
+                                  "estimate", "computed", EST_SOURCE),
+                   self.facts.add(f"{nm}: our estimate{gl}", e["weighted_per_year"],
+                                  "heavy-snow-day equivalents/yr", "estimate", "computed",
+                                  EST_SOURCE)]
+            sens = e.get("sensitivity") or {}
+            if "best" in sens:
+                fs += [self.facts.add(f"{nm}: best estimate rank when one weight is halved or "
+                                      "doubled", sens["best"], f"rank of {n}", "estimate",
+                                      "computed", EST_SOURCE),
+                       self.facts.add(f"{nm}: worst estimate rank when one weight is halved "
+                                      "or doubled", sens["worst"], f"rank of {n}", "estimate",
+                                      "computed", EST_SOURCE)]
+            row = {"hub": nm, "facts": fs}
+            snow = next((c for c in d.get("components", []) if c["hazard"] == "SNOW"), None)
+            if snow and snow["status"] == "low_coverage":
+                row["note"] = snow["note"]
+                self.notes.add(self.notes.uncertainty,
+                               f"{nm}: snow data covers {snow['coverage']:.0%} of days.")
+            rows.append(row)
+        if table["incomplete"]:
+            self.notes.high = True
+        self._hub_limits(hazards)
+        self.notes.unknowns = True
+        return {"region": inp.region or "all hubs", "hazards": groups or "all",
+                "sorted_by": inp.sort, "rows": rows,
+                "incomplete": [f"{h['city']}, {h['state']} (missing: {', '.join(h['unknown'])})"
+                               for h in table["incomplete"]],
+                "notes": ["data rank = more hazard events per year; our estimate weights them "
+                          "by severity (heavy snow day = 1)"]}
+
+    async def _place(self, place: M.Place, groups, with_chance: bool) -> tuple[dict, dict, dict]:
+        loc = await self._resolve(place)
+        out = await scores.score_location(self.db, loc["id"], groups)
+        nm = _name(loc)
+        gl = _group_label(groups)
+        d, e = out["data"], out["estimate"]
+        hub_word = "hubs" if out["is_hub"] else "hubs if it were added (not a hub)"
+        src, period = _sum(scoring.group_hazards(groups))
+        fs_data = [self.facts.add(f"{nm}: hazard events per year{gl}",
+                                  d["events_per_year"] if out["complete"] else None, "events/yr",
+                                  "data", "computed", src, period,
+                                  None if out["complete"] else "incomplete: a hazard is missing")]
+        if d["rank"] is not None:
+            fs_data.append(self.facts.add(f"{nm}: data rank among the {hub_word}{gl}", d["rank"],
+                                          f"rank of {d['rank_out_of']}", "data", "computed",
+                                          src, period))
+        fs_data += self._component_facts(nm, loc, d["components"], with_chance)
+        fs_est = [self.facts.add(f"{nm}: our estimate{gl}", e["weighted_per_year"]
+                                 if out["complete"] else None, "heavy-snow-day equivalents/yr",
+                                 "estimate", "computed", EST_SOURCE)]
+        if e["rank"] is not None:
+            fs_est.append(self.facts.add(f"{nm}: our estimate rank among the {hub_word}{gl}",
+                                         e["rank"], f"rank of {e['rank_out_of']}", "estimate",
+                                         "computed", EST_SOURCE))
+        sens = e.get("sensitivity") or {}
+        if "best" in sens:
+            fs_est += [self.facts.add(f"{nm}: best estimate rank when one weight is halved or "
+                                      "doubled", sens["best"], f"rank of {e['rank_out_of']}",
+                                      "estimate", "computed", EST_SOURCE),
+                       self.facts.add(f"{nm}: worst estimate rank when one weight is halved or "
+                                      "doubled", sens["worst"], f"rank of {e['rank_out_of']}",
+                                      "estimate", "computed", EST_SOURCE)]
+            if sens["worst"] - sens["best"] > 5:
+                self.notes.add(self.notes.uncertainty, f"{nm}: our estimate rank moves between "
+                               f"{sens['best']} and {sens['worst']} as the weights change.")
+        for c in e["components"]:
+            if c["weighted_per_year"]:
+                fs_est.append(self.facts.add(f"{nm}: our estimate, {c['name'].lower()} part",
+                                             c["weighted_per_year"],
+                                             "heavy-snow-day equivalents/yr", "estimate",
+                                             "computed", EST_SOURCE, None,
+                                             f"weight {c['weight']:g}"))
+        if not out["is_hub"]:
+            self.notes.add(self.notes.assumptions, f"{nm} is not one of the company's hubs; its "
+                           "rank shows where it would sit among them.")
+        if not loc.get("station_id"):
+            self.notes.add(self.notes.uncertainty, f"{nm}: no NOAA station within 50 km, so "
+                           "heavy snow is not available.")
+        block = {"place": nm, "county": loc.get("county_name"),
+                 "station": loc.get("station_id"), "is_hub": out["is_hub"],
+                 "complete": out["complete"], "data_facts": fs_data, "estimate_facts": fs_est}
+        self._hub_limits(scoring.group_hazards(groups))
+        return block, out, loc
+
+    async def place_score(self, inp: M.PlaceScore) -> dict:
+        groups = list(inp.hazard_groups) or None
+        block, _, _ = await self._place(inp.place, groups, inp.with_chance)
+        return {**block, "hazards": groups or "all"}
+
+    async def compare_places(self, inp: M.ComparePlaces) -> dict:
+        groups = list(inp.hazard_groups) or None
+        gl = _group_label(groups)
+        blocks, outs = [], []
+        for p in inp.places:
+            block, out, loc = await self._place(p, groups, inp.with_chance)
+            blocks.append(block)
+            outs.append((_name(loc), out))
+        comparisons = []
+
+        def add_pairs(items, what, unit, view, kind="ratio"):
+            src = EST_SOURCE if view == "estimate" else "computed by code from the facts above"
+            items = [(n, display(v, "%" if kind == "points" else unit)) for n, v in items]
+            for pr in compare.pairs(items, kind):
+                if pr["higher"] is None:
+                    if pr["note"] == "equal":
+                        comparisons.append(self.facts.add(
+                            f"{pr['a']} vs {pr['b']}: {what} difference", 0.0, unit, view,
+                            "computed", src, None, "equal"))
+                    continue
+                hi, lo = pr["higher"], pr["lower"]
+                comparisons.append(self.facts.add(
+                    f"{hi} vs {lo}: {what}, difference ({hi} higher)", pr["difference"], unit,
+                    view, "computed", src))
+                if kind == "ratio":
+                    comparisons.append(self.facts.add(
+                        f"{hi} vs {lo}: {what}, ratio ({hi} / {lo})", pr["ratio"], "times",
+                        view, "computed", src, None, pr["note"]))
+
+        add_pairs([(n, o["data"]["events_per_year"] if o["complete"] else None) for n, o in outs],
+                  f"hazard events per year{gl}", "events/yr", "data")
+        add_pairs([(n, o["estimate"]["weighted_per_year"] if o["complete"] else None)
+                   for n, o in outs], f"our estimate{gl}", "heavy-snow-day equivalents/yr",
+                  "estimate")
+        if groups or len(outs) == 2:
+            codes = [c["hazard"] for c in outs[0][1]["data"]["components"]]
+            for code in codes:
+                vals = [(n, next(c["events_per_year"] for c in o["data"]["components"]
+                                 if c["hazard"] == code)) for n, o in outs]
+                hname = BY_HAZARD[code].name.lower()
+                add_pairs(vals, hname, _unit(code), "data")
+                if inp.with_chance:
+                    add_pairs([(n, areas.chance(v)) for n, v in vals],
+                              f"chance of at least one {hname} a year", "percentage points",
+                              "data", kind="points")
+        return {"hazards": groups or "all", "places": blocks, "comparisons": comparisons,
+                "notes": ["differences are higher minus lower; ratios are higher / lower"]}
+
+    async def weather_stat(self, inp: M.WeatherStat) -> dict:
+        loc = await self._resolve(inp.place)
+        nm = _name(loc)
+        if not loc.get("station_id"):
+            raise ToolError(f"{nm} has no NOAA station within 50 km with records, so weather "
+                            "statistics are not available (FEMA county data still is)")
+        m = weather.METRICS[inp.metric]
+        last = date.fromisoformat(loc["last_obs_date"]) if loc.get("last_obs_date") else None
+        p = weather.resolve_period(inp.period, self.today, last, inp.year, inp.start_date,
+                                   inp.end_date)
+        row = await self.db.first(weather.metric_sql(m), loc["station_id"], p["start"].isoformat(),
+                                  p["end"].isoformat())
+        st = weather.stat((row or {}).get("with_value") or 0, (row or {}).get("hits"),
+                          p["start"], p["end"])
+        sta = await self.db.first("SELECT name FROM stations WHERE id = ?", loc["station_id"])
+        source = f"NOAA GHCN-Daily, station {(sta or {}).get('name') or ''} ({loc['station_id']})"
+        period = f"{p['start'].isoformat()}..{p['end'].isoformat()}"
+        no_reports = st["with_value"] == 0
+        facts = [
+            self.facts.add(f"{nm}: {m.label}", None if no_reports else st["count"], "days", "data",
+                           "measured", source, period,
+                           "no reports for this element in the period" if no_reports else None),
+            self.facts.add(f"{nm}: days with a report", st["with_value"], "days", "data",
+                           "measured", source, period),
+            self.facts.add(f"{nm}: days in the period", st["days"], "days", "data", "computed",
+                           source, period),
+            self.facts.add(f"{nm}: days with no report", st["missing"], "days", "data",
+                           "measured", source, period),
+            self.facts.add(f"{nm}: {m.label}, as a share of days with a report", st["share_pct"],
+                           "%", "data", "computed", source, period,
+                           "count / days with a report"),
+        ]
+        if m.ours:
+            self.notes.add(self.notes.assumptions, f"{m.note} (our choice).")
+        if p["partial"]:
+            self.notes.add(self.notes.uncertainty, f"{nm}: {p['note']}.")
+        if no_reports:
+            self.notes.high = True
+            self.notes.add(self.notes.uncertainty, f"{nm}: the station reports no values for "
+                           f"this in {p['label']}.")
+        elif st["coverage"] < 0.9:
+            self.notes.add(self.notes.uncertainty, f"{nm}: the station reported on "
+                           f"{st['coverage']:.0%} of days in {p['label']}.")
+        for lim in weather.STATION_LIMITS:
+            self.notes.add(self.notes.limits, lim)
+        return {"place": nm, "station": source, "metric": inp.metric, "definition": m.label,
+                "period": p["label"], "dates": period, "partial": p["partial"], "facts": facts}
+
+    async def area_hazard(self, inp: M.AreaHazard) -> dict:
+        specs = [areas.area_states(a.region, a.states) for a in inp.areas]
+        union = sorted({s for _, _, sts in specs for s in sts})
+        codes = [areas.AREA_HAZARDS[h] for h in dict.fromkeys(inp.hazards) if areas.AREA_HAZARDS[h]]
+        rows_by: dict[str, list] = {}
+        for code in codes:
+            rows_by[code] = await self.db.all(
+                "SELECT c.stcofips, c.county, c.state_abbr, h.afreq, h.status FROM nri_hazard h "
+                "JOIN nri_county c ON c.stcofips = h.stcofips WHERE h.hazard = ? AND "
+                f"c.state_abbr IN ({','.join('?' * len(union))})", code, *union)
+        src = f"{FEMA}, county annualized frequency"
+        results, means = [], {}
+        for key, label, states in specs:
+            self.notes.add(self.notes.assumptions, f"{label}: states included: "
+                           f"{', '.join(states)} ({len(states)}).")
+            area_out = {"area": label, "states_included": list(states), "hazards": []}
+            area_out["facts"] = [self.facts.add(f"{label}: states included", len(states),
+                                                "states", "data", "computed", "Census Bureau")]
+            for hname in dict.fromkeys(inp.hazards):
+                code = areas.AREA_HAZARDS[hname]
+                if code is None:
+                    area_out["hazards"].append({"hazard": hname, "available": False,
+                                                "note": areas.SNOW_NOT_AVAILABLE})
+                    continue
+                st = areas.area_stats([r for r in rows_by[code] if r["state_abbr"] in states],
+                                      inp.top_n)
+                unit, hz = _unit(code), BY_HAZARD[code].name.lower()
+                rec = RECORD[code]
+                fs = [self.facts.add(f"{label}: counties", st["counties"], "counties", "data",
+                                     "computed", src),
+                      self.facts.add(f"{label}: counties with {hz} data", st["with_data"],
+                                     "counties", "data", "computed", src),
+                      self.facts.add(f"{label}: average county, {hz}", st["mean"], unit, "data",
+                                     "computed", src, rec, "unweighted mean of county frequencies"),
+                      self.facts.add(f"{label}: median county, {hz}", st["median"], unit, "data",
+                                     "computed", src, rec)]
+                if inp.with_chance:
+                    fs.append(self.facts.add(f"{label}: chance of at least one {hz} "
+                                             f"{'day' if code in ('ISTM', 'IFLD') else 'event'} "
+                                             "a year in a county with the average frequency",
+                                             areas.chance(st["mean"]), "%", "data", "computed",
+                                             src, rec, areas.CHANCE_NOTE))
+                for t in st["top_counties"]:
+                    fs.append(self.facts.add(f"{label}: high county, {t['county']} {t['state']}, "
+                                             f"{hz}", t["value"], unit, "data", "published", src,
+                                             rec))
+                    if inp.with_chance:
+                        fs.append(self.facts.add(f"{t['county']} {t['state']}: chance of at least "
+                                                 f"one {hz} a year", areas.chance(t["value"]),
+                                                 "%", "data", "computed", src, rec,
+                                                 areas.CHANCE_NOTE))
+                sm = st["state_means"]
+                shown = (sorted(sm) if len(sm) <= 20 else
+                         sorted(sm, key=lambda s: -sm[s])[:5] + sorted(sm, key=lambda s: sm[s])[:3])
+                for s in dict.fromkeys(shown):
+                    fs.append(self.facts.add(f"{label}: average county in {s}, {hz}", sm[s], unit,
+                                             "data", "computed", src, rec))
+                if st["missing"]:
+                    self.notes.add(self.notes.uncertainty, f"{label}: {st['missing']} counties "
+                                   f"have no {hz} value and are left out of the average.")
+                area_out["hazards"].append({"hazard": hname, "facts": fs})
+                means.setdefault(code, []).append((label, display(st["mean"], unit)))
+            results.append(area_out)
+        comparisons = []
+        if len(specs) > 1:
+            for code, items in means.items():
+                hz, unit = BY_HAZARD[code].name.lower(), _unit(code)
+                for pr in compare.pairs(items):
+                    if pr["higher"] is None:
+                        continue
+                    hi, lo = pr["higher"], pr["lower"]
+                    comparisons.append(self.facts.add(
+                        f"{hi} vs {lo}: average county {hz}, difference ({hi} higher)",
+                        pr["difference"], unit, "data", "computed", src))
+                    comparisons.append(self.facts.add(
+                        f"{hi} vs {lo}: average county {hz}, ratio ({hi} / {lo})", pr["ratio"],
+                        "times", "data", "computed", src, None, pr["note"]))
+                    if inp.with_chance:
+                        ch = compare.pairs([(n, areas.chance(v)) for n, v in items
+                                            if n in (hi, lo)], "points")[0]
+                        if ch["higher"]:
+                            comparisons.append(self.facts.add(
+                                f"{ch['higher']} vs {ch['lower']}: chance of at least one {hz} a "
+                                f"year in an average county, difference", ch["difference"],
+                                "percentage points", "data", "computed", src))
+        if inp.with_chance:
+            self.notes.add(self.notes.assumptions, areas.CHANCE_NOTE)
+        for lim in areas.AREA_LIMITS:
+            self.notes.add(self.notes.limits, lim)
+        return {"areas": results, "comparisons": comparisons,
+                "notes": ["compare the average county, never totals", areas.SNOW_NOT_AVAILABLE
+                          if "heavy_snow" in inp.hazards else "snow is only available per city"]}
+
+    async def investment_shortlist(self, inp: M.InvestmentShortlist) -> dict:
+        groups = list(inp.hazard_groups) or None
+        out = await scores.shortlist(self.db, inp.region, groups, inp.n)
+        n = out["n_hubs"]
+        gl = _group_label(groups)
+        src, period = _sum(scoring.group_hazards(groups))
+
+        def hub_facts(h, with_data_counts: bool):
+            nm = f"{h['city']}, {h['state']}"
+            fs = [self.facts.add(f"{nm}: data rank{gl}", h["data"]["rank"], f"rank of {n}",
+                                 "data", "computed", src, period),
+                  self.facts.add(f"{nm}: hazard events per year{gl}", h["data"]["events_per_year"],
+                                 "events/yr", "data", "computed", src, period)]
+            if with_data_counts:
+                for x in h["data"]["top_counts"]:
+                    fs.append(self.facts.add(f"{nm}: {x['name'].lower()}", x["events_per_year"],
+                                             _unit(x["hazard"]), "data",
+                                             "measured" if x["hazard"] == "SNOW" else "published",
+                                             self._fema_source(x["hazard"], h),
+                                             RECORD[x["hazard"]]))
+            fs += [self.facts.add(f"{nm}: our estimate rank{gl}", h["estimate"]["rank"],
+                                  f"rank of {n}", "estimate", "computed", EST_SOURCE),
+                   self.facts.add(f"{nm}: best estimate rank as weights change",
+                                  h["estimate"]["range"][0], f"rank of {n}", "estimate",
+                                  "computed", EST_SOURCE),
+                   self.facts.add(f"{nm}: worst estimate rank as weights change",
+                                  h["estimate"]["range"][1], f"rank of {n}", "estimate",
+                                  "computed", EST_SOURCE)]
+            if not with_data_counts:
+                for x in h["estimate"]["top_weighted"][:2]:
+                    fs.append(self.facts.add(f"{nm}: our estimate, {x['name'].lower()} part",
+                                             x["weighted_per_year"],
+                                             "heavy-snow-day equivalents/yr", "estimate",
+                                             "computed", EST_SOURCE))
+            if h["low_coverage"]:
+                self.notes.add(self.notes.uncertainty, f"{nm}: snow data is partial.")
+            return {"hub": nm, "facts": fs}
+
+        short = [hub_facts(h, True) for h in out["shortlist"]]
+        look = [hub_facts(h, False) for h in out["worth_a_look"]["hubs"]]
+        self.notes.add(self.notes.assumptions, out["rule"])
+        if look:
+            self.notes.add(self.notes.assumptions, "The 'worth a look' hubs come from our "
+                           "estimate (our severity weights), not from the data.")
+        self._hub_limits(scoring.group_hazards(groups))
+        self.notes.unknowns = True
+        return {"rule": out["rule"], "shortlist": short,
+                "worth_a_look": {"from": out["worth_a_look"]["from"], "hubs": look},
+                "unknowns": list(UNKNOWNS)}
+
+    async def disaster_history(self, inp: M.DisasterHistory) -> dict:
+        loc = await self._resolve(inp.place)
+        nm, fips = _name(loc), loc.get("county_fips")
+        if not fips:
+            raise ToolError(f"no county is known for {nm}")
+        loaded = await self.loader_factory(self.db).ensure_disasters(fips)
+        if loaded is None:
+            raise ToolError("OpenFEMA is unavailable right now, so disaster declarations could "
+                            "not be loaded")
+        since = f"{inp.since_year}-01-01"
+        by_type = await self.db.all(
+            "SELECT incident_type, COUNT(*) AS n FROM disasters WHERE county_fips = ? AND "
+            "declaration_date >= ? GROUP BY incident_type ORDER BY n DESC", fips, since)
+        latest = await self.db.all(
+            "SELECT declaration_date, incident_type, title, declaration_type FROM disasters "
+            "WHERE county_fips = ? AND declaration_date >= ? ORDER BY declaration_date DESC "
+            "LIMIT 5", fips, since)
+        src = f"OpenFEMA Disaster Declarations Summaries, county {loc.get('county_name')}"
+        period = f"{since}..{self.today.isoformat()}"
+        facts = [self.facts.add(f"{nm}: weather disaster declarations since {inp.since_year}",
+                                sum(r["n"] for r in by_type), "declarations", "data",
+                                "published", src, period)]
+        for r in by_type:
+            facts.append(self.facts.add(f"{nm}: {r['incident_type']} declarations since "
+                                        f"{inp.since_year}", r["n"], "declarations", "data",
+                                        "published", src, period))
+        self.notes.add(self.notes.limits, DISASTER_LIMIT)
+        return {"place": nm, "county": loc.get("county_name"), "facts": facts,
+                "latest": [{"date": r["declaration_date"], "type": r["incident_type"],
+                            "title": r["title"], "kind": r["declaration_type"]} for r in latest]}
+
+    async def describe_method(self, inp: M.DescribeMethod) -> dict:
+        m = scoring.method()
+        topic = {"overview": {"data": {k: m["data"][k] for k in ("name", "basis", "formula")},
+                              "estimate": {k: m["estimate"][k] for k in ("name", "basis",
+                                                                         "formula")},
+                              "window": m["window"]},
+                 "sources": [{**h, "record": RECORD[h["hazard"]]} for h in m["data"]["hazards"]],
+                 "weights": m["estimate"]["weights"],
+                 "limits": m["limits"],
+                 "unknowns": m["unknowns"]}[inp.topic]
+        out = {"topic": inp.topic, "method": topic, "excluded": m["excluded"],
+               "shortlist_size": SHORTLIST_SIZE, "groups": {g: list(h) for g, h in GROUPS.items()}}
+        # numbers in this text are our own method settings: the answer may quote them
+        self.allowed_numbers |= {v for _, v, _ in grounding.numbers_in(json.dumps(out))}
+        return out

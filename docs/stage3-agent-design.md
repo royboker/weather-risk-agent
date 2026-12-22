@@ -1,4 +1,4 @@
-# Stage 3 design: the agent (for review, no code yet)
+# Stage 3 design: the agent (approved 22 Dec, being built)
 
 The agent answers analysts' questions about weather exposure at the 30 hubs, at any US city, and in states or regions.
 
@@ -9,6 +9,13 @@ The agent answers analysts' questions about weather exposure at the 30 hubs, at 
 ## 1. Flow of one question
 
 1. **Request.** `POST /api/chat {message, session_id?}` is validated with Pydantic (`ChatRequest`).
+   - **Limits come first,** because the URL is public:
+     - a per-IP rate limit (Workers Rate Limiting binding, 6 questions per 60 s)
+     - a global daily cap on Gemini calls (D1 counter `usage_daily`, `DAILY_GEMINI_CAP` = 1,500 calls; one question uses 2-8)
+   - When a limit is reached, the API returns `429` with `{error, message, retry_after_s}` and a `Retry-After` header. The message is plain:
+     - "Too many questions from this address: the limit is 6 a minute. Please wait about a minute."
+     - "The agent has reached today's limit of 1,500 model calls; it resets at 00:00 UTC. The data endpoints still work."
+   - The cap is checked before each question and counted on every Gemini call, so a question already running may finish a few calls past it.
 2. **Tools phase.** Gemini gets the system prompt, a short session history and the 8 tool declarations, with no response schema.
    - Each tool call is validated with that tool's Pydantic model.
    - A bad argument goes back to Gemini as a tool error, so it can fix the call.
@@ -62,9 +69,9 @@ Every place-taking tool resolves the place in code, the same way as Stage 1:
 |---|---|---|---|
 | 1 | `rank_hubs` | `region: HubRegion \| None`, `hazard_groups: list[HazardGroup]` (empty = all), `sort: "data" \| "estimate"`, `limit: 1-30 = 10` | Hub table from `/api/scores`. For each hub: data rank, events/yr and top 3 counts; estimate rank, weighted total and range. Compact, with no components. |
 | 2 | `place_score` | `place: Place`, `hazard_groups`, `with_chance: bool = False` | One place in both views. Every hazard's yearly count with source, period and status; ranks among hubs in each view (a non-hub gets the rank it would have if added, labelled not a hub); chance per hazard if asked. |
-| 3 | `compare_places` | `places: list[Place]` (2-4), `hazard_groups`, `with_chance` | `place_score` for each place, side by side. |
+| 3 | `compare_places` | `places: list[Place]` (2-4), `hazard_groups`, `with_chance` | `place_score` for each place, side by side, plus **difference and ratio facts** for every pair (see 2.3). |
 | 4 | `weather_stat` | `place: Place`, `metric` (table below), `period: "last_year" \| "year_to_date" \| "calendar_year" \| "date_range" \| "scoring_window" = "last_year"`, `year: int \| None`, `start_date / end_date: date \| None` | NOAA station counts. Code turns the period into dates ("last year" = 2025). Returns count, days with a value, days in the period, missing days, share = count / days with a value, the definition, and the station. |
-| 5 | `area_hazard` **(new)** | `areas: list[AreaSpec]` (1-4, each either `states: list[StateCode]` or `region: AreaRegion`), `hazards: list[AreaHazard]` (1+), `with_chance: bool = False`, `top_n: 1-10 = 5` | FEMA county data for a state or region. Per area and hazard: states included, counties, counties with data, average county, median, average per state, highest counties, and chance if asked. Never totals. |
+| 5 | `area_hazard` **(new)** | `areas: list[AreaSpec]` (1-4, each either `states: list[StateCode]` or `region: AreaRegion`), `hazards: list[AreaHazard]` (1+), `with_chance: bool = False`, `top_n: 1-10 = 5` | FEMA county data for a state or region. Per area and hazard: states included, counties, counties with data, average county, median, average per state, highest counties, and chance if asked. Never totals. With 2+ areas it adds **difference and ratio facts** of the average county (see 2.3). |
 | 6 | `investment_shortlist` | `region: HubRegion \| None`, `hazard_groups`, `n: 1-10 = 5` | `/api/shortlist`: the shortlist led by the data, a separate "worth a look" line from our estimate, and the unknowns. |
 | 7 | `disaster_history` | `place: Place`, `since_year: 1953-2026 = 2000` | OpenFEMA weather disaster declarations for the county (cached per county): count by type, and the latest 5 with dates and titles. |
 | 8 | `describe_method` | `topic: "overview" \| "sources" \| "weights" \| "limits" \| "unknowns" = "overview"` | `/api/method` text for "how is this scored?" questions. |
@@ -78,10 +85,10 @@ The definitions are fixed in code. The model chooses only the name.
 | `snowfall_days` | snowfall > 0 | "Days with snowfall". Denver 2025: **26 of 364 days with a report = 7.1%**, 1 day with no report. This is the acceptance case. |
 | `heavy_snow_days` | snowfall >= 10 cm | Our threshold, the one the score uses. Denver 2025: 2. |
 | `precipitation_days` | precipitation > 0 | |
-| `heavy_rain_days` | precipitation >= 25.4 mm (1 in) | Threshold is our choice. |
+| `heavy_rain_days` | precipitation >= 25.4 mm (1 in) | Threshold is our choice; the answer says so. |
 | `freezing_days` | minimum temperature <= 0 °C | |
-| `extreme_heat_days` | maximum temperature >= 35 °C (95 °F) | Threshold is our choice. |
-| `high_wind_days` | 5-second gust >= 20.1 m/s (45 mph) | Some stations report no gusts (Los Angeles: 0% coverage). Then the answer is "not available", not 0. |
+| `extreme_heat_days` | maximum temperature >= 35 °C (95 °F) | Threshold is our choice; the answer says so. |
+| `high_wind_days` | 5-second gust >= 20.1 m/s (45 mph) | Threshold is our choice; the answer says so. Some stations report no gusts (Los Angeles: 0% coverage), and then the answer is "not available", not 0. |
 
 - **Denominator.** Days with a value, never days in the period.
 - **Coverage.** Under 90% coverage is flagged.
@@ -115,6 +122,20 @@ Checked against the D1 county data (FEMA NRI Dec 2025), tornado:
 | FL (inside eastern_us) | 67 | 0.632 | 46.9% | |
 | northeast (inside eastern_us) | 218 | 0.165 | 15.2% | Lancaster PA 0.59, York PA 0.57, Suffolk NY 0.47 |
 
+### 2.3 Differences and ratios (code, never Gemini)
+
+Gemini can't calculate, so `compare_places` and `area_hazard` return comparisons as facts.
+- **Scope:** for every pair of places or areas, and for each compared figure (the data total, each hazard, the estimate total, and the chance when asked).
+- **What they say:**
+  - `difference` = higher minus lower
+  - `ratio` = higher / lower
+  - both labelled with which side is higher, e.g. "Texas average county vs eastern US: 2.3 times"
+- **Zero:**
+  - if the lower value is 0, there is no ratio (`value: None`, note "lower is 0")
+  - if both are 0, the figures are equal
+- **Chance:** compared as a difference in percentage points only.
+- **Views:** a comparison takes the view of its inputs, so an estimate ratio stays an estimate.
+
 ## 3. Facts: who writes the numbers
 
 **Gemini never writes a number that code has not produced.**
@@ -143,7 +164,11 @@ class Fact(BaseModel):
 - Unknown fact ids are dropped and listed in `grounding.dropped_fact_ids`.
 - A fact cited in the wrong block moves to the block of its own view (`grounding.moved`). An estimate can never be shown as data.
 - Every number in `headline`, `premise_check` and the summaries must match a fact from this turn, at the rounding shown. A percentage may be written x100.
-- Years, and the count of hubs or counties in a ranking, are allowed.
+- Also allowed:
+  - years
+  - the count of hubs, counties or states in the results
+  - numbers in the user's question (for example "top 3", "2025")
+  - our own settings from config: the snow thresholds (10, 5, 15 cm, 100 mm), the estimate weights, the weather-stat thresholds (25.4 mm / 1 in, 35 °C / 95 °F, 20.1 m/s / 45 mph), 90% coverage, the shortlist size and gap, and the scoring window
 - Anything else goes in `grounding.unmatched_numbers` and triggers the one repair request.
 - The estimate summary must say "our estimate". If it doesn't, code adds the label.
 - Removed terms ("disruption days", hit chance) trigger the repair request.
@@ -253,9 +278,10 @@ Today is {today}. NOAA station records run to {last_obs_date}. Hub scores use th
 years 2016-2025. "Last year" means {last_year}.
 
 Ground rules
-1. Every number in your answer comes from a tool result in this conversation. Do not calculate
-   anything yourself and do not use your own knowledge for figures. If no tool can answer, say
-   what is missing.
+1. Every number in your answer comes from a tool result in this turn. In a follow-up, call the
+   tool again instead of reusing numbers from earlier answers. Do not calculate anything
+   yourself (differences and ratios come from the tools) and do not use your own knowledge for
+   figures. If no tool can answer, say what is missing.
 2. Pass places as the user wrote them: a city, with its state only if the user gave one. For
    areas pass only state codes or a region name from the tool's list. Code finds the county
    and the weather station. If a tool says it picked one of several places with the same name,
@@ -276,10 +302,12 @@ What every answer says, in this order
 
 Specific rules
 - If the question assumes something the data does not show, say so in premise_check, then say
-  what the data does show. When the two views disagree, give both: for example, Dallas is high
-  on event counts (hail, flood days, strong wind) but mid-table in our estimate.
+  what the data does show. When the data and our estimate disagree, give both and say which
+  hazards drive each.
 - "Days with snowfall" means any snowfall above 0 at the station (weather_stat, snowfall_days).
-  A "heavy snow day" (10 cm or more) is our own threshold; say so when you use it.
+  A "heavy snow day" (10 cm or more) is our own threshold. Whenever a figure uses one of our
+  thresholds (heavy snow, heavy rain, extreme heat, high wind), give the threshold and say it is
+  our choice.
 - Missing is not zero. If data is missing or a station has gaps, say so and give the coverage.
 - States and regions: compare the average county, never totals, and also name the highest
   counties. Say which states were included. Snow is only available per city.
@@ -307,7 +335,7 @@ The final-phase user turn is: "Write the final answer now in the JSON schema, us
   - `chat_sessions(id, created_at, updated_at, turns)`
   - `chat_turns(session_id, turn, user_message, answer_json, places_json, tools_json, created_at)`
 - **What Gemini sees from earlier turns.** The last 6 turns as text (question, headline and summaries), plus "places in this conversation: Dallas, TX (dallas-tx) ...", so "and Houston?" works.
-- **No old numbers.** Earlier tool results are not replayed. A follow-up that needs numbers calls the tools again (the data is cached, so this is fast), which keeps every number tied to this turn's facts.
+- **No old numbers.** Earlier tool results are not replayed. The prompt and the number check agree: numbers must come from this turn's tools, so a follow-up that needs numbers calls the tool again (the data is cached, so this is fast).
 - **Session id.** 128-bit random, made by the server. No user accounts.
 
 ## 7. API (all Pydantic)
@@ -338,3 +366,46 @@ These become eval cases in Stage 6.
 2. **Weather thresholds** in 2.1: heavy rain 25.4 mm, heat 35 °C, gusts 20.1 m/s. These are proposed defaults.
 3. **The name `eastern_us`.** It means Northeast + South Atlantic, which is your 806 counties.
 4. **Response models for the Stage 2 endpoints** (section 7).
+
+**Answered 22 Dec:**
+1. Yes: no estimate block when it does not apply.
+2. Keep the estimate's top 5.
+3. The thresholds are fine; answers say they are our choice.
+4. Stage 2 response models: yes, after the agent works.
+
+**Follow-ups applied:**
+- a rate limit and a daily cap
+- no Dallas example in the prompt
+- the prompt says "this turn", matching the number check
+- the number check allows numbers from the user's question and from our settings
+- differences and ratios come as facts
+
+## 10. Build notes (22 Dec, deployed)
+
+**Code**
+- `src/app/agent/`: `models.py` (Pydantic), `facts.py`, `grounding.py`, `prompt.py`, `gemini.py`, `tools.py`, `loop.py`, `limits.py`, `sessions.py`.
+- `src/app/core/`: `areas.py` (regions, divisions, county statistics), `compare.py` (differences and ratios), `weather.py` (metrics and periods). These are pure modules with no I/O.
+- Routes:
+  - `POST /api/chat`
+  - `GET /api/chat/{session_id}`
+  - `POST /api/admin/limiter-check` (admin only: calls the rate limiter with a throwaway key)
+- Tests: `tests/test_agent.py`, with a fake Gemini that checks call ids, the repair path, the fallback, the repeated-call guard, tool errors and the estimate label.
+
+**What we measured**
+- **Gemini calls.** Two calls in one model turn come with separate ids. The loop runs both and sends each response back with its id.
+- **Rate limit.** The Workers Rate Limiting binding works from Python: `limit({"key"})` returns `success`.
+  - Requests 1 s apart: 7 pass, then 429. The counter is approximate, so 7 rather than 6.
+  - Requests that arrive at the same instant can all pass, because the counter is eventually consistent. The daily cap is the hard stop.
+- **Speed.** At the default thinking level, the final JSON call took about 20 s.
+  - `thinkingLevel: "low"` is not a cap: one shortlist answer still used 4,140 thought tokens, and the request took 57 s.
+  - Hard `thinkingBudget` values, 1,024 for the final call and 256 for the later tool rounds, bring typical answers to 15–20 s. Choosing tools keeps the default level.
+  - Latency still varies a lot from call to call on Gemini's side.
+- **Answer length.** The prompt asks for short summaries, because the UI shows the cited facts as a table. Output length decides how long the final call takes.
+
+**Display**
+- Facts are rounded for display before Gemini sees them: 2 decimals, or 3 for frequencies under 1 (0.525, not 0.52), and 1 decimal for percentages.
+- The number check accepts a rounded form of any fact.
+
+**Ambiguous places**
+- An assumption line is always added when the model gave no state.
+- Uncertainty is raised only when another place with the same name has at least a quarter of the chosen place's population.

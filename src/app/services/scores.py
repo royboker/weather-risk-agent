@@ -159,7 +159,8 @@ async def shortlist(db, region: str | None = None, groups=None, n: int = SHORTLI
     def reasons(h: dict) -> dict:
         d, e = h["data"], h["estimate"]
         return {"id": h["id"], "city": h["city"], "state": h["state"], "region": h["region"],
-                "county_name": h["county_name"], "low_coverage": h["low_coverage"],
+                "county_name": h["county_name"], "station_id": h["station_id"],
+                "low_coverage": h["low_coverage"],
                 "data": {"rank": d["rank"], "events_per_year": d["events_per_year"],
                          "top_counts": d["drivers"], "basis": d["basis"]},
                 "estimate": {"is_estimate": True, "rank": e["rank"],

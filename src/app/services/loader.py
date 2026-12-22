@@ -305,6 +305,15 @@ class Loader:
 
     # ---------- OpenFEMA ----------
 
+    async def ensure_disasters(self, county_fips: str) -> int | None:
+        """Load a county's weather disaster declarations once (cached in D1) and write the
+        source log. None means OpenFEMA could not be reached; a later call retries."""
+        n = await self._ensure_disasters(county_fips)
+        logs = self._log_statements()
+        if logs:
+            await self.db.batch(logs)
+        return n
+
     async def _ensure_disasters(self, county_fips: str) -> int | None:
         done = await self.db.first("SELECT n FROM disaster_loads WHERE county_fips = ?", county_fips)
         if done:

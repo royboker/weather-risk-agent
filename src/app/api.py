@@ -1,13 +1,19 @@
-"""HTTP API. Data (Stage 1) and deterministic scores (Stage 2); the agent's /api/chat arrives
-in Stage 3."""
+"""HTTP API: data (Stage 1), deterministic scores (Stage 2) and the agent's chat (Stage 3)."""
 
 import hmac
+import time
 import traceback
+from datetime import datetime, timezone
 
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 
+from app.agent import limits, sessions
+from app.agent.gemini import Gemini, GeminiError
+from app.agent.loop import run_turn
+from app.agent.models import ChatRequest, ChatResponse
+from app.agent.tools import Toolbox
 from app.core import scoring
 from app.services import scores
 from app.services.d1 import D1
@@ -18,6 +24,11 @@ app = FastAPI(title="Weather Risk Agent")
 
 def _db(request: Request) -> D1:
     return D1(request.scope["env"].DB)
+
+
+def _is_admin(request: Request, token: str | None) -> bool:
+    expected = getattr(request.scope["env"], "ADMIN_TOKEN", None)
+    return bool(expected and token and hmac.compare_digest(token, str(expected)))
 
 
 def _require_admin(request: Request, token: str | None) -> None:
@@ -182,6 +193,71 @@ async def admin_stats(request: Request, x_admin_token: str | None = Header(defau
                          "WHERE c.stcofips IS NULL",
     }
     return {k: await db.all(sql) for k, sql in q.items()}
+
+
+# ---------- agent ----------
+
+@app.post("/api/chat", response_model=ChatResponse)
+async def chat(request: Request, body: ChatRequest,
+               x_admin_token: str | None = Header(default=None)):
+    """One question to the agent. Limits first (per address, and the daily cap on model
+    calls), then the tool loop, the checks, and the session."""
+    env, db = request.scope["env"], _db(request)
+    blocked = await limits.check(env, db, request.headers, _is_admin(request, x_admin_token))
+    if blocked:
+        return JSONResponse(blocked["body"], status_code=blocked["status"],
+                            headers={"Retry-After": str(blocked["retry_after"])})
+    t0 = time.perf_counter()
+    sid = body.session_id or sessions.new_id()
+    history, context, turns_so_far = await sessions.load(db, sid)
+    today = datetime.now(timezone.utc).date()
+    last_obs = await db.first("SELECT MAX(last_obs_date) AS d FROM locations WHERE is_hub = 1")
+    model = getattr(env, "GEMINI_MODEL", None) or "gemini-3.8-flash"
+    llm = Gemini(str(env.GEMINI_API_KEY), str(model))
+    toolbox = Toolbox(db, today, lambda d: Loader(d, today))
+    try:
+        out = await run_turn(llm, toolbox, body.message, history, today,
+                             (last_obs or {}).get("d"), context)
+    except GeminiError as e:
+        print(f"gemini failed: {e}")
+        return JSONResponse({"error": "model_unavailable", "session_id": sid,
+                             "message": "The language model is not answering right now. "
+                                        "Please try again in a minute; the data endpoints "
+                                        "still work."}, status_code=503)
+    finally:
+        await limits.record(db, llm.calls)
+    ms = int((time.perf_counter() - t0) * 1000)
+    resp = ChatResponse(session_id=sid, answer=out["answer"], grounding=out["grounding"],
+                        tools=out["traces"], timings_ms={**out["timings_ms"], "request": ms},
+                        model=str(model), model_calls=llm.trace)
+    await sessions.save(db, sid, turns_so_far + 1, body.message,
+                        resp.answer.model_dump(mode="json"), toolbox.notes.places,
+                        [t.model_dump() for t in out["traces"]], out["grounding"].ok, ms)
+    return resp
+
+
+@app.post("/api/admin/limiter-check")
+async def limiter_check(request: Request, x_admin_token: str | None = Header(default=None)):
+    """Calls the rate limiter with a throwaway key, to show it works from Python."""
+    _require_admin(request, x_admin_token)
+    env = request.scope["env"]
+    binding = getattr(env, "CHAT_LIMITER", None)
+    key = "limiter-check-" + sessions.new_id()
+    results = []
+    for _ in range(10):
+        try:
+            results.append(await limits.rate_ok(env, key))
+        except Exception as e:
+            results.append(f"{type(e).__name__}: {e}")
+    return {"binding_found": binding is not None, "binding_type": str(type(binding)),
+            "results": results}
+
+
+@app.get("/api/chat/{session_id}")
+async def chat_history(request: Request, session_id: str):
+    if len(session_id) != 32 or any(c not in "0123456789abcdef" for c in session_id):
+        raise HTTPException(400, "session_id must be 32 lowercase hex characters")
+    return {"session_id": session_id, "turns": await sessions.turns(_db(request), session_id)}
 
 
 # ---------- static UI ----------

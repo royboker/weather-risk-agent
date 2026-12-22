@@ -28,3 +28,4 @@ KICKOFF.md
 
 # generated seed SQL (rebuild with pipeline/*.py)
 db/seed/
+evals/results/partial.json
