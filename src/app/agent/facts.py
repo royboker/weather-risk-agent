@@ -1,7 +1,9 @@
 """Facts: every number the agent may say, made by code with an id, view, source and period.
 Values are rounded for display here, so the text and the fact agree."""
 
-from app.agent.models import Fact
+from decimal import ROUND_HALF_UP, Decimal
+
+from app.agent.models import Chart, ChartBar, Fact
 
 DECIMALS = {"events/yr": 2, "event-days/yr": 2, "days/yr": 2, "events or event-days/yr": 2,
             "heavy-snow-day equivalents/yr": 2, "%": 1, "percentage points": 1, "times": 2,
@@ -11,15 +13,22 @@ DECIMALS = {"events/yr": 2, "event-days/yr": 2, "days/yr": 2, "events or event-d
 PER_YEAR = ("events/yr", "event-days/yr", "days/yr", "heavy-snow-day equivalents/yr")
 
 
+def _half_up(value: float, digits: int) -> float:
+    """Round as people do (15.475 -> 15.48), on the decimal shown, not the binary float that
+    Python's round() sees (15.474999... -> 15.47). The UI rounds the same way."""
+    q = Decimal(1).scaleb(-digits)
+    return float(Decimal(repr(float(value))).quantize(q, rounding=ROUND_HALF_UP))
+
+
 def display(value: float | None, unit: str) -> float | None:
     if value is None:
         return None
     if unit.startswith("rank") or unit in ("days", "counties", "states", "declarations", "hubs",
                                            "years"):
-        return float(round(value))
+        return _half_up(value, 0)
     if unit in PER_YEAR and abs(value) < 1:
-        return round(float(value), 3)  # small frequencies keep three decimals (0.525, not 0.52)
-    return round(float(value), DECIMALS.get(unit, 2))
+        return _half_up(value, 3)  # small frequencies keep three decimals (0.525, not 0.52)
+    return _half_up(value, DECIMALS.get(unit, 2))
 
 
 class FactBook:
@@ -27,6 +36,8 @@ class FactBook:
 
     def __init__(self):
         self.facts: dict[str, Fact] = {}
+        self.charts: list[Chart] = []
+        self._chart_n = 0
         self._call = 0
         self._n = 0
 
@@ -35,13 +46,47 @@ class FactBook:
         self._n = 0
 
     def add(self, label: str, value: float | None, unit: str, view: str, method: str,
-            source: str, period: str | None = None, note: str | None = None) -> dict:
+            source: str, period: str | None = None, note: str | None = None,
+            main: bool = True) -> dict:
         self._n += 1
         fid = f"t{self._call}.f{self._n}"
         fact = Fact(id=fid, label=label, value=display(value, unit), unit=unit, view=view,
-                    method=method, source=source, period=period, note=note)
+                    method=method, source=source, period=period, note=note, main=main)
         self.facts[fid] = fact
         return for_model(fact)
+
+    def chart(self, title: str, view: str, unit: str, bars: list[tuple]) -> str | None:
+        """bars: (label, fact dict from add(), group or None, rank or None). Values come from
+        the facts, so the chart always matches the table. Fewer than two bars is not a chart.
+        Returns the chart id, or None when nothing was drawn."""
+        if len(bars) < 2:
+            return None
+        seen = {(b.label, b.value, b.unit) for c in self.charts if c.view == view for b in c.bars}
+        if all((label, fact["value"], fact["unit"]) in seen for label, fact, *_ in bars):
+            return None  # every bar is already drawn (e.g. the shortlist after the ranking)
+        out = []
+        for label, fact, *rest in bars:
+            f = self.facts[fact["id"]]
+            if f.view != view:
+                raise ValueError(f"chart '{title}' is {view} but fact {f.id} is {f.view}")
+            out.append(ChartBar(label=label, value=f.value, unit=f.unit, fact_id=f.id,
+                                group=rest[0] if rest else None,
+                                rank=rest[1] if len(rest) > 1 else None))
+        self._chart_n += 1
+        cid = f"c{self._chart_n}"
+        self.charts.append(Chart(id=cid, title=title, view=view, unit=unit, bars=out))
+        return cid
+
+    def drop(self, ids: list[str]) -> None:
+        self.charts = [c for c in self.charts if c.id not in ids]
+
+    def drop_repeats(self) -> None:
+        """Drop a chart whose bars all appear in a bigger chart of the same view."""
+        def keys(c):
+            return {(b.label, b.value, b.unit) for b in c.bars}
+        self.charts = [c for c in self.charts if not any(
+            o is not c and o.view == c.view and len(o.bars) > len(c.bars) and keys(c) <= keys(o)
+            for o in self.charts)]
 
     def values(self) -> list[float]:
         return [f.value for f in self.facts.values() if f.value is not None]

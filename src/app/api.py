@@ -1,12 +1,14 @@
 """HTTP API: data (Stage 1), deterministic scores (Stage 2) and the agent's chat (Stage 3)."""
 
+import asyncio
 import hmac
+import json
 import time
 import traceback
 from datetime import datetime, timezone
 
 from fastapi import FastAPI, Header, HTTPException, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
 from app.agent import limits, sessions
@@ -197,17 +199,9 @@ async def admin_stats(request: Request, x_admin_token: str | None = Header(defau
 
 # ---------- agent ----------
 
-@app.post("/api/chat", response_model=ChatResponse)
-async def chat(request: Request, body: ChatRequest,
-               x_admin_token: str | None = Header(default=None)):
-    """One question to the agent. Limits first (per address, and the daily cap on model
-    calls), then the tool loop, the checks, and the session."""
-    env, db = request.scope["env"], _db(request)
-    gate = await limits.check(env, db, request.headers, _is_admin(request, x_admin_token))
-    if "blocked" in gate:
-        b = gate["blocked"]
-        return JSONResponse(b["body"], status_code=b["status"],
-                            headers={"Retry-After": str(b["retry_after"])})
+async def _answer(env, db, body: ChatRequest, gate: dict, emit=None) -> tuple[int, dict]:
+    """One question after the limits passed: session, tool loop, checks, save, and the cap
+    correction. Returns (HTTP status, JSON body). Shared by /api/chat and /api/chat/stream."""
     t0 = time.perf_counter()
     model = getattr(env, "GEMINI_MODEL", None) or "gemini-3.8-flash"
     llm = Gemini(str(env.GEMINI_API_KEY), str(model))
@@ -216,30 +210,116 @@ async def chat(request: Request, body: ChatRequest,
         history, context, exists = await sessions.load(db, sid)
         if body.session_id and not exists:
             sid = sessions.new_id()  # session ids are made by the server, never chosen
+        if emit:
+            await emit("session", session_id=sid)
         today = datetime.now(timezone.utc).date()
         last_obs = await db.first("SELECT MAX(last_obs_date) AS d FROM locations "
                                   "WHERE is_hub = 1")
         toolbox = Toolbox(db, today, lambda d: Loader(d, today))
         try:
             out = await run_turn(llm, toolbox, body.message, history, today,
-                                 (last_obs or {}).get("d"), context)
+                                 (last_obs or {}).get("d"), context, emit)
         except GeminiError as e:
             print(f"gemini failed: {e}")
-            return JSONResponse({"error": "model_unavailable", "session_id": sid,
-                                 "message": "The language model is not answering right now. "
-                                            "Please try again in a minute; the data endpoints "
-                                            "still work.",
-                                 "model_calls": llm.trace}, status_code=503)
+            return 503, {"error": "model_unavailable", "session_id": sid,
+                         "message": "The language model is not answering right now. Please "
+                                    "try again in a minute.",
+                         "model_calls": llm.trace}
         ms = int((time.perf_counter() - t0) * 1000)
         resp = ChatResponse(session_id=sid, answer=out["answer"], grounding=out["grounding"],
                             tools=out["traces"], timings_ms={**out["timings_ms"], "request": ms},
-                            model=str(model), model_calls=llm.trace)
+                            model=str(model), model_calls=llm.trace,
+                            facts=list(toolbox.facts.facts.values()),
+                            charts=toolbox.facts.charts)
         await sessions.save(db, sid, body.message, resp.answer.model_dump(mode="json"),
                             toolbox.notes.places, [t.model_dump() for t in out["traces"]],
                             out["grounding"].ok, ms)
-        return resp
+        return 200, resp.model_dump(mode="json")
     finally:
         await limits.settle(db, gate, llm.calls)
+
+
+def _blocked(gate: dict) -> JSONResponse:
+    b = gate["blocked"]
+    return JSONResponse(b["body"], status_code=b["status"],
+                        headers={"Retry-After": str(b["retry_after"])})
+
+
+@app.post("/api/chat", response_model=ChatResponse)
+async def chat(request: Request, body: ChatRequest,
+               x_admin_token: str | None = Header(default=None)):
+    """One question to the agent. Limits first (per address, and the daily cap on model
+    calls), then the tool loop, the checks, and the session."""
+    env, db = request.scope["env"], _db(request)
+    gate = await limits.check(env, db, request.headers, _is_admin(request, x_admin_token))
+    if "blocked" in gate:
+        return _blocked(gate)
+    status, payload = await _answer(env, db, body, gate)
+    return JSONResponse(payload, status_code=status)
+
+
+def _keep_alive(task) -> None:
+    """Let the agent task finish (cap correction, session save) even if the reader goes
+    away: registered with the Worker's waitUntil, as the SDK does for websockets."""
+    try:
+        from pyodide.ffi import create_proxy
+        from workers import wait_until
+    except ImportError:  # tests, outside the Workers runtime
+        return
+    proxy = create_proxy(task)
+    task.add_done_callback(lambda _: proxy.destroy())
+    wait_until(proxy)
+
+
+def _sse(event: dict) -> str:
+    return f"data: {json.dumps(event, separators=(',', ':'))}\n\n"
+
+
+@app.post("/api/chat/stream")
+async def chat_stream(request: Request, body: ChatRequest,
+                      x_admin_token: str | None = Header(default=None)):
+    """The same question as /api/chat, answered in steps (server-sent events):
+    session, status, tool_start, tool_done, facts (facts and charts from code, before the
+    model writes), then answer (the full ChatResponse, sent only after the checks) or error,
+    and done. The limits are checked before the stream starts, so a 429 stays a 429."""
+    env, db = request.scope["env"], _db(request)
+    gate = await limits.check(env, db, request.headers, _is_admin(request, x_admin_token))
+    if "blocked" in gate:
+        return _blocked(gate)
+    queue: asyncio.Queue = asyncio.Queue()
+
+    async def emit(kind: str, **data) -> None:
+        await queue.put({"type": kind, **data})
+
+    async def produce() -> None:
+        try:
+            status, payload = await _answer(env, db, body, gate, emit)
+            if status == 200:
+                await emit("answer", response=payload)
+            else:
+                await emit("error", status=status, **payload)
+        except Exception as e:
+            print(f"stream failed: {traceback.format_exc()[-1500:]}")
+            await emit("error", status=500, error="internal_error",
+                       message=f"Something went wrong on our side ({type(e).__name__}). "
+                               "Please try again.")
+        finally:
+            await queue.put(None)
+
+    task = asyncio.ensure_future(produce())
+    _keep_alive(task)
+
+    async def events():
+        while True:
+            item = await queue.get()
+            if item is None:
+                yield _sse({"type": "done"})
+                return
+            yield _sse(item)
+
+    return StreamingResponse(events(), media_type="text/event-stream",
+                             headers={"cache-control": "no-cache, no-transform",
+                                      "x-accel-buffering": "no"})
 
 
 @app.post("/api/admin/limiter-check")
@@ -270,7 +350,10 @@ async def chat_history(request: Request, session_id: str):
 
 @app.get("/{path:path}")
 async def frontend(path: str, request: Request):
-    """Catch-all: serve the static UI from Workers Static Assets."""
+    """Catch-all: serve the static UI from Workers Static Assets. An unknown /api path is a
+    404, not the page."""
+    if path == "api" or path.startswith("api/"):
+        raise HTTPException(404, "unknown API route")
     resp = await request.scope["env"].ASSETS.fetch(f"https://assets.local/{path}")
     body = await resp.bytes()
     return Response(content=body, status_code=resp.status,

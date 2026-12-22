@@ -296,8 +296,8 @@ def test_still_wanting_data_with_the_tools_closed_is_never_shown_as_an_answer():
     assert out["grounding"].ok and out["grounding"].repaired
     assert prompt.NO_MORE_TOOLS in out["grounding"].repair_reasons
     assert out["answer"].headline != "Pending."
-    assert out["answer"].uncertainty.level == "high"
-    assert loop.DATA_SHORT_REASON in out["answer"].uncertainty.reasons
+    assert out["answer"].data_coverage.level == "poor"
+    assert loop.DATA_SHORT_REASON in out["answer"].data_coverage.reasons
     # the model still wants data after the repair: the code-built answer, not "Pending."
     llm = FakeLLM(list(rounds) + [more("x")])
     out, _ = run(llm)
@@ -321,7 +321,7 @@ def test_two_failures_fall_back_to_an_answer_built_from_the_facts():
     out, _ = run(llm)
     g, a = out["grounding"], out["answer"]
     assert g.fallback and not g.ok and "31" in g.unmatched_numbers
-    assert a.uncertainty.level == "high" and "26" in a.data.summary
+    assert "26" in a.data.summary and a.data_coverage is not None
 
 
 def test_bad_tool_arguments_become_a_tool_error_not_an_exception():

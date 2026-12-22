@@ -116,12 +116,12 @@ def test_unit_check_knows_bare_flooding_and_contrasts():
 
 # ---------- uncertainty ----------
 
-def test_coverage_under_half_makes_uncertainty_high():
+def test_coverage_under_half_makes_data_coverage_poor():
     n = TurnNotes()
     n.coverage("snow data covers 87% of days.", 0.87)
-    assert not n.high and n.uncertainty
+    assert not n.poor and n.coverage_gaps
     n.coverage("snow data covers 5% of days.", 0.05)
-    assert n.high
+    assert n.poor
 
 
 # ---------- Gemini client ----------

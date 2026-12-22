@@ -19,7 +19,7 @@ from app.services import scores
 
 WINDOW = f"{SCORE_START.isoformat()}..{SCORE_END.isoformat()}"
 FEMA = "FEMA National Risk Index (Dec 2025)"
-EST_SOURCE = "Our estimate: FEMA/NOAA counts x our severity weights (see describe_method)"
+EST_SOURCE = "Our estimate: FEMA and NOAA counts multiplied by our severity weights"
 SUM_SOURCE = "FEMA National Risk Index (county) + NOAA station heavy-snow days, summed by code"
 FEMA_SUM_SOURCE = "FEMA National Risk Index (county), summed by code"
 FEMA_PERIODS = "FEMA period of record per hazard"
@@ -35,7 +35,11 @@ DISASTER_LIMIT = ("Disaster declarations count only events large enough for a fe
                   "declaration in the county: evidence of past impact, not a frequency. One "
                   "storm can have both an emergency and a major disaster declaration, so "
                   "declarations can outnumber storms.")
-HIGH_UNCERTAINTY_COVERAGE = 0.5  # a station reporting on under half the days: high uncertainty
+POOR_COVERAGE = 0.5  # a station reporting on under half the days: poor data coverage
+FOCUS_TOP = 5  # a ranking next to a named place shows the top 5 and that place, not every hub
+HUB_NOTE = "Ranks are among 30 sample hubs, chosen by us because the brief has no hub list."
+ESTIMATE_UNCERTAINTY = ("High: read our estimate's ranks as a range, because they move when "
+                        "the weights change.")
 SIZEABLE_ALTERNATIVE = 0.25  # a same-name place this share of the chosen one's size is a real doubt
 
 
@@ -58,8 +62,10 @@ class TurnNotes:
     def __init__(self):
         self.assumptions: list[str] = []
         self.limits: list[str] = []
-        self.uncertainty: list[str] = []
-        self.high = False
+        self.coverage_gaps: list[str] = []   # missing data: shown as "Data coverage"
+        self.poor = False                      # a gap big enough to make coverage poor
+        self.estimate_notes: list[str] = []    # how far our estimate moves with the weights
+        self.hub_ranks = False                 # a hub rank was given: show HUB_NOTE
         self.unknowns = False
         self.places: list[dict] = []
 
@@ -68,10 +74,10 @@ class TurnNotes:
             bucket.append(text)
 
     def coverage(self, text: str, coverage: float | None) -> None:
-        """A station with gaps: a reason always, and high uncertainty under half coverage."""
-        self.add(self.uncertainty, text)
-        if coverage is not None and coverage < HIGH_UNCERTAINTY_COVERAGE:
-            self.high = True
+        """A station with gaps: a reason always, and poor coverage under half the days."""
+        self.add(self.coverage_gaps, text)
+        if coverage is not None and coverage < POOR_COVERAGE:
+            self.poor = True
 
 
 def _unit(code: str) -> str:
@@ -89,6 +95,11 @@ def _hz(code: str) -> str:
     return f"{BY_HAZARD[code].name.lower()} {NOUN[_unit(code)]}"
 
 
+def _by_value(bars: list[tuple]) -> list[tuple]:
+    """Largest first; a bar with no data last (never drawn as zero)."""
+    return sorted(bars, key=lambda b: (b[1]["value"] is None, -(b[1]["value"] or 0)))
+
+
 def _name(loc: dict) -> str:
     return f"{loc['city']}, {loc['state']}"
 
@@ -102,6 +113,8 @@ class Toolbox:
         self.db, self.today, self.loader_factory = db, today, loader_factory
         self.facts = facts or FactBook()
         self.notes = TurnNotes()
+        self._rankings: list[dict] = []     # rank_hubs results, drawn by finish_charts
+        self._ranking_charts: list[str] = []
         self.used: list[str] = []
         self.allowed_numbers: set[float] = set()  # beyond facts: method text quoted by a tool
 
@@ -159,7 +172,7 @@ class Toolbox:
             big = [a for a in alts if not pop or (a.get("population") or 0)
                    >= SIZEABLE_ALTERNATIVE * pop]
             if big:
-                self.notes.add(self.notes.uncertainty, f"'{place.city}' could also mean "
+                self.notes.add(self.notes.assumptions, f"'{place.city}' could also mean "
                                f"{big[0]['city']}, {big[0]['state']}.")
         self.notes.places.append({"id": loc["id"], "name": _name(loc),
                                   "is_hub": bool(loc.get("is_hub"))})
@@ -177,22 +190,27 @@ class Toolbox:
         return f"{FEMA}, county {loc.get('county_name')}"
 
     def _component_facts(self, name: str, loc: dict, comps: list[dict],
-                         with_chance: bool) -> list[dict]:
+                         with_chance: bool, bars: list | None = None) -> list[dict]:
+        """Facts per hazard, largest first (missing last), so the first rows of the facts
+        table are the hazards that matter; (hazard name, fact) pairs go to bars for charts."""
         out = []
-        for c in comps:
+        for c in sorted(comps, key=lambda c: (c["events_per_year"] is None,
+                                              -(c["events_per_year"] or 0))):
             code = c["hazard"]
             note = c.get("note")
             if c["status"] == "low_coverage":
                 self.notes.coverage(f"{name}: snow data covers {c.get('coverage', 0):.0%} of "
                                     "days.", c.get("coverage"))
             if c["events_per_year"] is None:
-                self.notes.high = True
-                self.notes.add(self.notes.uncertainty, f"{name}: {c['name'].lower()} is not "
+                self.notes.poor = True
+                self.notes.add(self.notes.coverage_gaps, f"{name}: {c['name'].lower()} is not "
                                "available, so the total is incomplete.")
             out.append(self.facts.add(f"{name}: {_hz(code)}", c["events_per_year"],
                                       _unit(code), "data",
                                       "measured" if code == "SNOW" else "published",
                                       self._fema_source(code, loc), RECORD[code], note))
+            if bars is not None:
+                bars.append((c["name"], out[-1]))
             if with_chance and c["events_per_year"] is not None:
                 out.append(self.facts.add(
                     f"{name}: chance of at least one {c['name'].lower()} "
@@ -205,6 +223,49 @@ class Toolbox:
                            "frequency): at least one event in a year, assuming independent events.")
         return out
 
+    def finish_charts(self) -> None:
+        """Draw the ranking charts once the tools have run. When the question named a place,
+        a ranking shows only the top 5 and that place (with its rank), not every hub. Called
+        after each tool round, so it redraws what it drew before."""
+        self.facts.drop(self._ranking_charts)
+        self._ranking_charts = []
+        focus = {p["name"] for p in self.notes.places}
+        unit = {"data": "events/yr", "estimate": "heavy-snow-day equivalents/yr"}
+        for spec in self._rankings:
+            for view in ("data", "estimate"):
+                def rank(h, v=view):
+                    return h["data" if v == "data" else "estimate"]["rank"]
+                if focus:
+                    hubs = [h for h in spec["hubs"]
+                            if (rank(h) or 999) <= FOCUS_TOP or _name(h) in focus]
+                else:
+                    hubs = spec["hubs"][:spec["limit"]]
+                bars = [(_name(h), self._ranking_fact(spec, h, view), None, rank(h))
+                        for h in hubs]
+                title = spec["title"] + (": hazard events per year" if view == "data"
+                                         else ": our estimate")
+                if focus:
+                    title += f" (top {FOCUS_TOP} and {', '.join(sorted(focus))})"
+                cid = self.facts.chart(title, view, unit[view], _by_value(bars))
+                if cid:
+                    self._ranking_charts.append(cid)
+        self.facts.drop_repeats()
+
+    def _ranking_fact(self, spec: dict, h: dict, view: str) -> dict:
+        """The fact behind a ranking bar; a hub outside the listed ones gets one now."""
+        nm = _name(h)
+        if (nm, view) not in spec["facts"]:
+            if view == "data":
+                spec["facts"][(nm, view)] = self.facts.add(
+                    f"{nm}: hazard events per year{spec['gl']}", h["data"]["events_per_year"],
+                    "events/yr", "data", "computed", spec["src"], spec["period"], main=False)
+            else:
+                spec["facts"][(nm, view)] = self.facts.add(
+                    f"{nm}: our estimate{spec['gl']}", h["estimate"]["weighted_per_year"],
+                    "heavy-snow-day equivalents/yr", "estimate", "computed", EST_SOURCE,
+                    main=False)
+        return spec["facts"][(nm, view)]
+
     # ---------- tools ----------
 
     async def rank_hubs(self, inp: M.RankHubs) -> dict:
@@ -216,33 +277,39 @@ class Toolbox:
         gl = _group_label(groups)
         src, period = _sum(hazards)
         where = f" {inp.region}" if inp.region else ""
-        rows = [{"facts": [self.facts.add(f"hubs ranked{where}{gl}", n, "hubs", "data",
-                                          "computed", "company hub list")]}]
+        rows = [{"facts": [self.facts.add(f"sample hubs ranked{where}{gl}", n, "hubs", "data",
+                                          "computed", "our sample hub list", main=False)]}]
+        self.notes.hub_ranks = True
+        spec = {"title": f"{inp.region or 'All'} sample hubs{gl}", "hubs": table["hubs"],
+                "limit": inp.limit, "gl": gl, "src": src, "period": period, "facts": {}}
+        self._rankings.append(spec)
         for h in table["hubs"][:inp.limit]:
             nm, d, e = f"{h['city']}, {h['state']}", h["data"], h["estimate"]
             fs = [self.facts.add(f"{nm}: data rank among{where} hubs{gl}", d["rank"],
-                                 f"rank of {n}", "data", "computed", src, period),
+                                 f"rank of {n}", "data", "computed", src, period, main=False),
                   self.facts.add(f"{nm}: hazard events per year{gl}", d["events_per_year"],
                                  "events/yr", "data", "computed", src, period)]
+            spec["facts"][(nm, "data")] = fs[-1]
             for x in d["drivers"]:
                 fs.append(self.facts.add(f"{nm}: {_hz(x['hazard'])}", x["events_per_year"],
                                          _unit(x["hazard"]), "data",
                                          "measured" if x["hazard"] == "SNOW" else "published",
                                          self._fema_source(x["hazard"], h),
-                                         RECORD[x["hazard"]]))
+                                         RECORD[x["hazard"]], main=False))
             fs += [self.facts.add(f"{nm}: our estimate rank{gl}", e["rank"], f"rank of {n}",
-                                  "estimate", "computed", EST_SOURCE),
+                                  "estimate", "computed", EST_SOURCE, main=False),
                    self.facts.add(f"{nm}: our estimate{gl}", e["weighted_per_year"],
                                   "heavy-snow-day equivalents/yr", "estimate", "computed",
                                   EST_SOURCE)]
+            spec["facts"][(nm, "estimate")] = fs[-1]
             sens = e.get("sensitivity") or {}
             if "best" in sens:
                 fs += [self.facts.add(f"{nm}: best estimate rank when one weight is halved or "
                                       "doubled", sens["best"], f"rank of {n}", "estimate",
-                                      "computed", EST_SOURCE),
+                                      "computed", EST_SOURCE, main=False),
                        self.facts.add(f"{nm}: worst estimate rank when one weight is halved "
                                       "or doubled", sens["worst"], f"rank of {n}", "estimate",
-                                      "computed", EST_SOURCE)]
+                                      "computed", EST_SOURCE, main=False)]
             row = {"hub": nm, "facts": fs}
             snow = next((c for c in d.get("components", []) if c["hazard"] == "SNOW"), None)
             if snow and snow["status"] == "low_coverage":
@@ -251,7 +318,7 @@ class Toolbox:
                                     snow["coverage"])
             rows.append(row)
         if table["incomplete"]:
-            self.notes.high = True
+            self.notes.poor = True
         self._hub_limits(hazards)
         self.notes.unknowns = True
         return {"region": inp.region or "all hubs", "hazards": groups or "all",
@@ -261,7 +328,8 @@ class Toolbox:
                 "notes": ["data rank = more hazard events per year; our estimate weights them "
                           "by severity (heavy snow day = 1)"]}
 
-    async def _place(self, place: M.Place, groups, with_chance: bool) -> tuple[dict, dict, dict]:
+    async def _place(self, place: M.Place, groups,
+                     with_chance: bool) -> tuple[dict, dict, dict, dict]:
         loc = await self._resolve(place)
         out = await scores.score_location(self.db, loc["id"], groups)
         nm = _name(loc)
@@ -274,13 +342,16 @@ class Toolbox:
                                   "data", "computed", src, period,
                                   None if out["complete"] else "incomplete: a hazard is missing")]
         if d["rank"] is not None:
+            self.notes.hub_ranks = True
             fs_data.append(self.facts.add(f"{nm}: data rank among the {hub_word}{gl}", d["rank"],
                                           f"rank of {d['rank_out_of']}", "data", "computed",
                                           src, period))
-        fs_data += self._component_facts(nm, loc, d["components"], with_chance)
+        bars = {"total": fs_data[0], "data": [], "estimate": []}
+        fs_data += self._component_facts(nm, loc, d["components"], with_chance, bars["data"])
         fs_est = [self.facts.add(f"{nm}: our estimate{gl}", e["weighted_per_year"]
                                  if out["complete"] else None, "heavy-snow-day equivalents/yr",
                                  "estimate", "computed", EST_SOURCE)]
+        bars["est_total"] = fs_est[0]
         if e["rank"] is not None:
             fs_est.append(self.facts.add(f"{nm}: our estimate rank among the {hub_word}{gl}",
                                          e["rank"], f"rank of {e['rank_out_of']}", "estimate",
@@ -289,12 +360,12 @@ class Toolbox:
         if "best" in sens:
             fs_est += [self.facts.add(f"{nm}: best estimate rank when one weight is halved or "
                                       "doubled", sens["best"], f"rank of {e['rank_out_of']}",
-                                      "estimate", "computed", EST_SOURCE),
+                                      "estimate", "computed", EST_SOURCE, main=False),
                        self.facts.add(f"{nm}: worst estimate rank when one weight is halved or "
                                       "doubled", sens["worst"], f"rank of {e['rank_out_of']}",
-                                      "estimate", "computed", EST_SOURCE)]
+                                      "estimate", "computed", EST_SOURCE, main=False)]
             if sens["worst"] - sens["best"] > 5:
-                self.notes.add(self.notes.uncertainty, f"{nm}: our estimate rank moves between "
+                self.notes.add(self.notes.estimate_notes, f"{nm}: our estimate rank moves between "
                                f"{sens['best']} and {sens['worst']} as the weights change.")
         for c in e["components"]:
             if c["weighted_per_year"]:
@@ -302,35 +373,42 @@ class Toolbox:
                                              c["weighted_per_year"],
                                              "heavy-snow-day equivalents/yr", "estimate",
                                              "computed", EST_SOURCE, None,
-                                             f"weight {c['weight']:g}"))
+                                             f"weight {c['weight']:g}", main=False))
+                bars["estimate"].append((c["name"], fs_est[-1]))
         if not out["is_hub"]:
-            self.notes.add(self.notes.assumptions, f"{nm} is not one of the company's hubs; its "
-                           "rank shows where it would sit among them.")
+            self.notes.add(self.notes.assumptions, f"{nm} is not one of the 30 sample hubs; "
+                           "its rank shows where it would sit among them.")
         if not loc.get("station_id"):
-            self.notes.add(self.notes.uncertainty, f"{nm}: no NOAA station within 50 km, so "
+            self.notes.add(self.notes.coverage_gaps, f"{nm}: no NOAA station within 50 km, so "
                            "heavy snow is not available.")
         block = {"place": nm, "county": loc.get("county_name"),
                  "station": loc.get("station_id"), "is_hub": out["is_hub"],
                  "complete": out["complete"], "data_facts": fs_data, "estimate_facts": fs_est}
         self._hub_limits(scoring.group_hazards(groups))
-        return block, out, loc
+        return block, out, loc, bars
 
     async def place_score(self, inp: M.PlaceScore) -> dict:
         groups = list(inp.hazard_groups) or None
-        block, _, _ = await self._place(inp.place, groups, inp.with_chance)
+        block, _, _, bars = await self._place(inp.place, groups, inp.with_chance)
+        nm, gl = block["place"], _group_label(groups)
+        self.facts.chart(f"{nm}: hazard events per year by hazard{gl}", "data", "per year",
+                         _by_value(bars["data"]))
+        self.facts.chart(f"{nm}: our estimate by hazard{gl}", "estimate",
+                         "heavy-snow-day equivalents/yr", _by_value(bars["estimate"]))
         return {**block, "hazards": groups or "all"}
 
     async def compare_places(self, inp: M.ComparePlaces) -> dict:
         groups = list(inp.hazard_groups) or None
         gl = _group_label(groups)
-        blocks, outs = [], []
+        blocks, outs, place_bars = [], [], []
         for p in inp.places:
-            block, out, loc = await self._place(p, groups, inp.with_chance)
+            block, out, loc, bars = await self._place(p, groups, inp.with_chance)
             blocks.append(block)
             outs.append((_name(loc), out))
+            place_bars.append((_name(loc), bars))
         comparisons = []
 
-        def add_pairs(items, what, unit, view, kind="ratio"):
+        def add_pairs(items, what, unit, view, kind="ratio", main=True):
             src = EST_SOURCE if view == "estimate" else "computed by code from the facts above"
             items = [(n, display(v, "%" if kind == "points" else unit)) for n, v in items]
             for pr in compare.pairs(items, kind):
@@ -338,16 +416,16 @@ class Toolbox:
                     if pr["note"] == "equal":
                         comparisons.append(self.facts.add(
                             f"{pr['a']} vs {pr['b']}: {what} difference", 0.0, unit, view,
-                            "computed", src, None, "equal"))
+                            "computed", src, None, "equal", main=main))
                     continue
                 hi, lo = pr["higher"], pr["lower"]
                 comparisons.append(self.facts.add(
                     f"{hi} vs {lo}: {what}, difference ({hi} higher)", pr["difference"], unit,
-                    view, "computed", src))
+                    view, "computed", src, main=main))
                 if kind == "ratio":
                     comparisons.append(self.facts.add(
                         f"{hi} vs {lo}: {what}, ratio ({hi} / {lo})", pr["ratio"], "times",
-                        view, "computed", src, None, pr["note"]))
+                        view, "computed", src, None, pr["note"], main=main))
 
         add_pairs([(n, o["data"]["events_per_year"] if o["complete"] else None) for n, o in outs],
                   f"hazard events per year{gl}", "events/yr", "data")
@@ -360,11 +438,19 @@ class Toolbox:
                 vals = [(n, next(c["events_per_year"] for c in o["data"]["components"]
                                  if c["hazard"] == code)) for n, o in outs]
                 hname = BY_HAZARD[code].name.lower()
-                add_pairs(vals, _hz(code), _unit(code), "data")
+                add_pairs(vals, _hz(code), _unit(code), "data", main=False)
                 if inp.with_chance:
                     add_pairs([(n, areas.chance(v)) for n, v in vals],
                               f"chance of at least one {hname} a year", "percentage points",
-                              "data", kind="points")
+                              "data", kind="points", main=False)
+        self.facts.chart(f"Hazard events per year{gl}", "data", "events/yr",
+                         [(n, b["total"]) for n, b in place_bars])
+        self.facts.chart(f"Our estimate{gl}", "estimate", "heavy-snow-day equivalents/yr",
+                         [(n, b["est_total"]) for n, b in place_bars])
+        if groups or len(outs) == 2:  # hazard by hazard, a bar per place in each group
+            by_hazard = [(n, fact, hz) for hz in [h for h, _ in place_bars[0][1]["data"]]
+                         for n, b in place_bars for h, fact in b["data"] if h == hz]
+            self.facts.chart(f"By hazard{gl}", "data", "per year", by_hazard)
         return {"hazards": groups or "all", "places": blocks, "comparisons": comparisons,
                 "notes": ["differences are higher minus lower; ratios are higher / lower"]}
 
@@ -393,9 +479,9 @@ class Toolbox:
             self.facts.add(f"{nm}: days with a report", st["with_value"], "days", "data",
                            "measured", source, period),
             self.facts.add(f"{nm}: days in the period", st["days"], "days", "data", "computed",
-                           source, period),
+                           source, period, main=False),
             self.facts.add(f"{nm}: days with no report", st["missing"], "days", "data",
-                           "measured", source, period),
+                           "measured", source, period, main=False),
             self.facts.add(f"{nm}: {m.label}, as a share of days with a report", st["share_pct"],
                            "%", "data", "computed", source, period,
                            "count / days with a report"),
@@ -403,10 +489,10 @@ class Toolbox:
         if m.ours:
             self.notes.add(self.notes.assumptions, f"{m.note} (our choice).")
         if p["partial"]:
-            self.notes.add(self.notes.uncertainty, f"{nm}: {p['note']}.")
+            self.notes.add(self.notes.coverage_gaps, f"{nm}: {p['note']}.")
         if no_reports:
-            self.notes.high = True
-            self.notes.add(self.notes.uncertainty, f"{nm}: the station reports no values for "
+            self.notes.poor = True
+            self.notes.add(self.notes.coverage_gaps, f"{nm}: the station reports no values for "
                            f"this in {p['label']}.")
         elif st["coverage"] < 0.9:
             self.notes.coverage(f"{nm}: the station reported on {st['coverage']:.0%} of days "
@@ -427,13 +513,14 @@ class Toolbox:
                 "JOIN nri_county c ON c.stcofips = h.stcofips WHERE h.hazard = ? AND "
                 f"c.state_abbr IN ({','.join('?' * len(union))})", code, *union)
         src = f"{FEMA}, county annualized frequency"
-        results, means = [], {}
+        results, means, mean_bars = [], {}, []
         for key, label, states in specs:
             self.notes.add(self.notes.assumptions, f"{label}: states included: "
                            f"{', '.join(states)} ({len(states)}).")
             area_out = {"area": label, "states_included": list(states), "hazards": []}
             area_out["facts"] = [self.facts.add(f"{label}: states included", len(states),
-                                                "states", "data", "computed", "Census Bureau")]
+                                                "states", "data", "computed", "Census Bureau",
+                                                main=False)]
             for hname in dict.fromkeys(inp.hazards):
                 code = areas.AREA_HAZARDS[hname]
                 if code is None:
@@ -445,13 +532,14 @@ class Toolbox:
                 unit, hz = _unit(code), BY_HAZARD[code].name.lower()
                 rec = RECORD[code]
                 fs = [self.facts.add(f"{label}: counties", st["counties"], "counties", "data",
-                                     "computed", src),
+                                     "computed", src, main=False),
                       self.facts.add(f"{label}: counties with {hz} data", st["with_data"],
-                                     "counties", "data", "computed", src),
+                                     "counties", "data", "computed", src, main=False),
                       self.facts.add(f"{label}: average county, {_hz(code)}", st["mean"], unit, "data",
                                      "computed", src, rec, "unweighted mean of county frequencies"),
                       self.facts.add(f"{label}: median county, {_hz(code)}", st["median"], unit, "data",
-                                     "computed", src, rec)]
+                                     "computed", src, rec, main=False)]
+                mean_bars.append((label, fs[2], BY_HAZARD[code].name))
                 if inp.with_chance:
                     fs.append(self.facts.add(f"{label}: chance of at least one {hz} "
                                              f"{'day' if code in ('ISTM', 'IFLD') else 'event'} "
@@ -466,15 +554,15 @@ class Toolbox:
                         fs.append(self.facts.add(f"{t['county']} {t['state']}: chance of at least "
                                                  f"one {hz} a year", areas.chance(t["value"]),
                                                  "%", "data", "computed", src, rec,
-                                                 areas.CHANCE_NOTE))
+                                                 areas.CHANCE_NOTE, main=False))
                 sm = st["state_means"]
                 shown = (sorted(sm) if len(sm) <= 20 else
                          sorted(sm, key=lambda s: -sm[s])[:5] + sorted(sm, key=lambda s: sm[s])[:3])
                 for s in dict.fromkeys(shown):
                     fs.append(self.facts.add(f"{label}: average county in {s}, {_hz(code)}", sm[s], unit,
-                                             "data", "computed", src, rec))
+                                             "data", "computed", src, rec, main=False))
                 if st["missing"]:
-                    self.notes.add(self.notes.uncertainty, f"{label}: {st['missing']} counties "
+                    self.notes.add(self.notes.coverage_gaps, f"{label}: {st['missing']} counties "
                                    f"have no {hz} value and are left out of the average.")
                 area_out["hazards"].append({"hazard": hname, "facts": fs})
                 means.setdefault(code, []).append((label, display(st["mean"], unit)))
@@ -503,6 +591,11 @@ class Toolbox:
                                 "percentage points", "data", "computed", src))
         if inp.with_chance:
             self.notes.add(self.notes.assumptions, areas.CHANCE_NOTE)
+        hazard_names = list(dict.fromkeys(g for _, _, g in mean_bars))
+        self.facts.chart("Average county: " + ", ".join(h.lower() for h in hazard_names)
+                         + " per year", "data", "per year",
+                         [(lb, f, g if len(hazard_names) > 1 else None)
+                          for hz in hazard_names for lb, f, g in mean_bars if g == hz])
         for lim in areas.AREA_LIMITS:
             self.notes.add(self.notes.limits, lim)
         return {"areas": results, "comparisons": comparisons,
@@ -515,40 +608,51 @@ class Toolbox:
         n = out["n_hubs"]
         gl = _group_label(groups)
         src, period = _sum(scoring.group_hazards(groups))
+        self.notes.hub_ranks = True
+
+        data_bars = []
 
         def hub_facts(h, with_data_counts: bool):
+            # shortlist hubs (with_data_counts) lead with the data; 'worth a look' hubs with
+            # our estimate rank. The rest of each hub's facts sit behind "show all".
             nm = f"{h['city']}, {h['state']}"
+            lead = with_data_counts
             fs = [self.facts.add(f"{nm}: data rank{gl}", h["data"]["rank"], f"rank of {n}",
-                                 "data", "computed", src, period),
+                                 "data", "computed", src, period, main=lead),
                   self.facts.add(f"{nm}: hazard events per year{gl}", h["data"]["events_per_year"],
-                                 "events/yr", "data", "computed", src, period)]
+                                 "events/yr", "data", "computed", src, period, main=lead)]
+            if lead:
+                data_bars.append((nm, fs[-1], None, h["data"]["rank"]))
             if with_data_counts:
                 for x in h["data"]["top_counts"]:
                     fs.append(self.facts.add(f"{nm}: {_hz(x['hazard'])}", x["events_per_year"],
                                              _unit(x["hazard"]), "data",
                                              "measured" if x["hazard"] == "SNOW" else "published",
                                              self._fema_source(x["hazard"], h),
-                                             RECORD[x["hazard"]]))
+                                             RECORD[x["hazard"]], main=False))
             fs += [self.facts.add(f"{nm}: our estimate rank{gl}", h["estimate"]["rank"],
-                                  f"rank of {n}", "estimate", "computed", EST_SOURCE),
+                                  f"rank of {n}", "estimate", "computed", EST_SOURCE,
+                                  main=not lead),
                    self.facts.add(f"{nm}: best estimate rank as weights change",
                                   h["estimate"]["range"][0], f"rank of {n}", "estimate",
-                                  "computed", EST_SOURCE),
+                                  "computed", EST_SOURCE, main=False),
                    self.facts.add(f"{nm}: worst estimate rank as weights change",
                                   h["estimate"]["range"][1], f"rank of {n}", "estimate",
-                                  "computed", EST_SOURCE)]
+                                  "computed", EST_SOURCE, main=False)]
             if not with_data_counts:
                 for x in h["estimate"]["top_weighted"][:2]:
                     fs.append(self.facts.add(f"{nm}: our estimate, {x['name'].lower()} part",
                                              x["weighted_per_year"],
                                              "heavy-snow-day equivalents/yr", "estimate",
-                                             "computed", EST_SOURCE))
+                                             "computed", EST_SOURCE, main=False))
             if h["low_coverage"]:
-                self.notes.add(self.notes.uncertainty, f"{nm}: snow data is partial.")
+                self.notes.add(self.notes.coverage_gaps, f"{nm}: snow data is partial.")
             return {"hub": nm, "facts": fs}
 
         short = [hub_facts(h, True) for h in out["shortlist"]]
         look = [hub_facts(h, False) for h in out["worth_a_look"]["hubs"]]
+        self.facts.chart(f"Shortlist{gl}: hazard events per year", "data", "events/yr",
+                         data_bars)
         self.notes.add(self.notes.assumptions, out["rule"])
         if look:
             self.notes.add(self.notes.assumptions, "The 'worth a look' hubs come from our "
@@ -585,6 +689,9 @@ class Toolbox:
             facts.append(self.facts.add(f"{nm}: {r['incident_type']} declarations since "
                                         f"{inp.since_year}", r["n"], "declarations", "data",
                                         "published", src, period))
+        self.facts.chart(f"{nm}: declarations by type since {inp.since_year}", "data",
+                         "declarations", [(r["incident_type"], f)
+                                          for r, f in zip(by_type, facts[1:])])
         self.notes.add(self.notes.limits, DISASTER_LIMIT)
         return {"place": nm, "county": loc.get("county_name"), "facts": facts,
                 "latest": [{"date": r["declaration_date"], "type": r["incident_type"],

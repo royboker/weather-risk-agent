@@ -1,0 +1,52 @@
+@import "@fontsource/ibm-plex-sans/latin-400.css";
+@import "@fontsource/ibm-plex-sans/latin-500.css";
+@import "@fontsource/ibm-plex-sans/latin-600.css";
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "IBM Plex Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --color-ink: #16212b;
+  --color-muted: #5b6773;
+  --color-faint: #8a949e;
+  --color-page: #f3f5f7;
+  --color-surface: #ffffff;
+  --color-rule: #d9dee3;
+  --color-track: #edf0f3;
+  --color-data: #1f5f8b;
+  --color-data-soft: #e8f0f6;
+  --color-est: #a86b12;
+  --color-est-ink: #7a4d0b;
+  --color-est-soft: #fbf3e3;
+  --color-alert: #b42318;
+  --color-alert-soft: #fdecea;
+  --color-ok: #2f7a4f;
+}
+
+@layer base {
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    @apply bg-page text-ink font-sans antialiased;
+    font-size: 15px;
+    line-height: 1.55;
+  }
+  :focus-visible { outline: 2px solid var(--color-data); outline-offset: 2px; border-radius: 3px; }
+  summary { cursor: pointer; }
+}
+
+/* Our estimate is never drawn like the data: ochre hatching with a dashed edge,
+   the way maps mark modelled areas. Measured data is solid ink. */
+.hatch {
+  background-color: var(--color-est-soft);
+  background-image: repeating-linear-gradient(135deg, var(--color-est) 0 1.5px, transparent 1.5px 5px);
+  box-shadow: inset 0 0 0 1px var(--color-est);
+}
+.hatch-edge {
+  background-image: repeating-linear-gradient(135deg, var(--color-est) 0 1.5px, transparent 1.5px 5px);
+}
+
+@keyframes pulse-dot { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+.pulse { animation: pulse-dot 1.2s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .pulse { animation: none; }
+  html { scroll-behavior: auto !important; }
+}

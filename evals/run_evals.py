@@ -109,9 +109,14 @@ def check_case(case: dict, status: int, resp: dict) -> list[tuple[str, bool, str
     if "assumption_contains" in e:
         add(f"assumption mentions '{e['assumption_contains']}'",
             any(e["assumption_contains"] in x for x in a.get("assumptions", [])))
-    if "uncertainty_reason_contains" in e:
-        add(f"uncertainty mentions '{e['uncertainty_reason_contains']}'",
-            any(e["uncertainty_reason_contains"] in x for x in a["uncertainty"]["reasons"]))
+    if "coverage_reason_contains" in e:
+        add(f"data coverage mentions '{e['coverage_reason_contains']}'",
+            any(e["coverage_reason_contains"] in x
+                for x in (a.get("data_coverage") or {}).get("reasons", [])))
+    ranks = [f for blk in ("data", "estimate") for f in (a.get(blk) or {}).get("facts", [])
+             if f["unit"].startswith("rank")]
+    if ranks:
+        add("hub ranks carry the sample-hubs note", bool(a.get("hub_note")))
     data_s = sentences(a["data"]["summary"])
     add(f"data summary <= {MAX_DATA_SENTENCES} sentences", data_s <= MAX_DATA_SENTENCES,
         f"{data_s} sentences")
@@ -122,6 +127,7 @@ def check_case(case: dict, status: int, resp: dict) -> list[tuple[str, bool, str
     text = " ".join([a["headline"], a["data"]["summary"], (a.get("estimate") or {}).get("summary") or ""])
     wrong = unit_problems(text)
     add("units (event-days only for ice storm, inland flood)", not wrong, "; ".join(wrong))
+    add("no 'company's hubs' (they are 30 sample hubs)", "company's" not in text.lower())
     if "headline_or_summary_contains_any" in e:
         text = (a["headline"] + " " + a["data"]["summary"]).lower()
         add("says snow is per city", any(w in text for w in e["headline_or_summary_contains_any"]))

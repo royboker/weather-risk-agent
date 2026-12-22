@@ -13,10 +13,14 @@
       "migrations_dir": "db/migrations"
     }
   ],
+  // The UI is built from web/ into public/ (not in git) before every dev run and deploy.
+  "build": { "command": "sh scripts/build-ui.sh", "watch_dir": "web/src" },
+  // The UI is served straight from static assets; only /api/* runs the Python Worker.
   "assets": {
     "directory": "./public/",
     "binding": "ASSETS",
-    "run_worker_first": true
+    "run_worker_first": ["/api/*"],
+    "not_found_handling": "single-page-application"
   },
   // Public URL: per-IP limit on questions to the agent (Workers Rate Limiting).
   "ratelimits": [

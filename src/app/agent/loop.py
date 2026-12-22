@@ -10,7 +10,8 @@ from pydantic import ValidationError
 from app.agent import grounding, prompt
 from app.agent.gemini import GeminiError
 from app.agent.models import (AgentAnswer, ChatAnswer, DataSection, EstimateSection, Fact,
-                              Grounding, Uncertainty, tool_declarations)
+                              DataCoverage, Grounding, tool_declarations)
+from app.agent.tools import ESTIMATE_UNCERTAINTY, HUB_NOTE
 from app.core.assumptions import ESTIMATE_VIEW, LIMITS, UNKNOWNS
 
 MAX_TOOL_ROUNDS = 3  # tool rounds per question: the first, plus up to two "more data" rounds
@@ -40,10 +41,18 @@ def _schema_errors(e: ValidationError) -> str:
                      for err in e.errors()[:6])
 
 
-def _uncertainty(notes) -> Uncertainty:
-    reasons = list(notes.uncertainty)
-    level = "high" if notes.high else ("medium" if reasons else "low")
-    return Uncertainty(level=level, reasons=reasons)
+def _coverage(toolbox) -> DataCoverage | None:
+    """How complete the data is: poor, partial (some gaps) or good. None with no data."""
+    notes = toolbox.notes
+    if not toolbox.facts.facts:
+        return None
+    reasons = list(notes.coverage_gaps)
+    level = "poor" if notes.poor else ("partial" if reasons else "good")
+    return DataCoverage(level=level, reasons=reasons)
+
+
+def _hub_note(toolbox) -> str | None:
+    return HUB_NOTE if toolbox.notes.hub_ranks else None
 
 
 def _fmt(f: Fact) -> str:
@@ -61,7 +70,8 @@ def build_answer(ans: AgentAnswer, g: dict, toolbox) -> ChatAnswer:
         if "our estimate" not in summary.lower():
             summary = "Our estimate: " + summary
         est = EstimateSection(summary=summary, basis=ESTIMATE_VIEW["basis"],
-                              facts=g["estimate_facts"])
+                              facts=g["estimate_facts"],
+                              uncertainty=[ESTIMATE_UNCERTAINTY] + notes.estimate_notes)
     limits = list(notes.limits)
     if est and LIMITS[5] not in limits:
         limits.append(LIMITS[5])
@@ -72,8 +82,8 @@ def build_answer(ans: AgentAnswer, g: dict, toolbox) -> ChatAnswer:
                          sources=list(dict.fromkeys(f.source for f in g["data_facts"]))),
         estimate=est,
         assumptions=list(dict.fromkeys(ans.assumptions + notes.assumptions)),
-        limits=limits, unknowns=unknowns, uncertainty=_uncertainty(notes),
-        follow_ups=g.get("follow_ups", ans.follow_ups)[:3])
+        limits=limits, unknowns=unknowns, data_coverage=_coverage(toolbox),
+        hub_note=_hub_note(toolbox), follow_ups=g.get("follow_ups", ans.follow_ups)[:3])
 
 
 def fallback_answer(toolbox, reason: str) -> ChatAnswer:
@@ -91,13 +101,20 @@ def fallback_answer(toolbox, reason: str) -> ChatAnswer:
         data=DataSection(summary="; ".join(_fmt(f) for f in data) or "No data was returned.",
                          facts=data, sources=list(dict.fromkeys(f.source for f in data))),
         estimate=(EstimateSection(summary="Our estimate: " + "; ".join(_fmt(f) for f in est),
-                                  basis=ESTIMATE_VIEW["basis"], facts=est) if est else None),
+                                  basis=ESTIMATE_VIEW["basis"], facts=est,
+                                  uncertainty=[ESTIMATE_UNCERTAINTY] + notes.estimate_notes)
+                  if est else None),
         assumptions=list(notes.assumptions), limits=list(notes.limits),
         unknowns=list(UNKNOWNS) if notes.unknowns else [],
-        uncertainty=Uncertainty(level="high", reasons=[reason] + list(notes.uncertainty)))
+        data_coverage=_coverage(toolbox), hub_note=_hub_note(toolbox))
 
 
-async def _run_calls(toolbox, content: dict, seen: dict, traces: list) -> tuple[list, bool, bool]:
+async def _no_emit(kind: str, **data) -> None:
+    return None
+
+
+async def _run_calls(toolbox, content: dict, seen: dict, traces: list,
+                     emit=_no_emit) -> tuple[list, bool, bool]:
     """Run every function call in a model turn. Returns (functionResponse parts, any calls,
     any repeated call). A repeated call gets its earlier result and is not run again."""
     calls = [p["functionCall"] for p in content.get("parts", []) if "functionCall" in p]
@@ -107,9 +124,11 @@ async def _run_calls(toolbox, content: dict, seen: dict, traces: list) -> tuple[
         if key in seen:
             result, repeated = seen[key], True
         else:
+            await emit("tool_start", name=c["name"], args=c.get("args") or {})
             result, trace = await toolbox.run(c["name"], c.get("args") or {})
             seen[key] = result
             traces.append(trace)
+            await emit("tool_done", **trace.model_dump())
         resp = {"name": c["name"], "response": result}
         if c.get("id"):
             resp["id"] = c["id"]
@@ -118,11 +137,16 @@ async def _run_calls(toolbox, content: dict, seen: dict, traces: list) -> tuple[
 
 
 async def run_turn(llm, toolbox, question: str, history: list[dict], today,
-                   last_obs_date: str | None, context: str = "") -> dict:
+                   last_obs_date: str | None, context: str = "", emit=None) -> dict:
     """One question: a tools round, then straight to the final answer in the schema. Only if
     that answer says needs_more_data are the tools offered again (up to MAX_TOOL_ROUNDS).
     Then the number check, one repair, and a code-built fallback.
-    Returns {answer: ChatAnswer, grounding: Grounding, traces, guard, timings_ms}."""
+    Returns {answer: ChatAnswer, grounding: Grounding, traces, guard, timings_ms}.
+
+    emit(kind, **data), if given, is told each step as it happens (for the streaming API):
+    status, tool_start, tool_done, and facts (all facts and charts so far, from code) after
+    every tools round. The answer itself is never emitted here, only after the checks."""
+    emit = emit or _no_emit
     t0 = time.perf_counter()
     system = prompt.system_prompt(today, last_obs_date)
     user_text = question if not context else f"{context}\n\nQuestion: {question}"
@@ -138,13 +162,18 @@ async def run_turn(llm, toolbox, question: str, history: list[dict], today,
         nonlocal rounds, guard
         content = await llm.generate(system, contents, tools=decls, thinking=thinking)
         contents.append(content)
-        parts, called, repeated = await _run_calls(toolbox, content, seen, traces)
+        parts, called, repeated = await _run_calls(toolbox, content, seen, traces, emit)
         if called:
             rounds += 1
+            toolbox.finish_charts()
+            await emit("facts", facts=[f.model_dump() for f in toolbox.facts.facts.values()],
+                       charts=[c.model_dump() for c in toolbox.facts.charts],
+                       hub_note=_hub_note(toolbox))
         if repeated:
             guard = "repeated call"
         return parts, called, repeated
 
+    await emit("status", stage="planning")
     parts, called, repeated = await tools_round(FIRST_ROUND_THINKING)
     tools_open = not repeated  # even with no call yet, the final answer may ask for data
     answer, g, problems, repaired, text = None, None, [], False, prompt.FINAL_TURN
@@ -154,6 +183,7 @@ async def run_turn(llm, toolbox, question: str, history: list[dict], today,
         if not tools_open or rounds >= MAX_TOOL_ROUNDS:
             text = prompt.FINAL_TURN_LAST if text == prompt.FINAL_TURN else text
         contents.append({"role": "user", "parts": parts + [{"text": text}]})
+        await emit("status", stage="repairing" if repaired else "writing")
         try:
             content = await llm.generate(system, contents, schema=schema, thinking=FINAL_THINKING)
         except GeminiError as e:
@@ -171,6 +201,7 @@ async def run_turn(llm, toolbox, question: str, history: list[dict], today,
             more_data_asked.append(answer.missing or "")
             contents.append({"role": "user", "parts": [{"text": prompt.more_data_turn(
                 answer.missing)}]})
+            await emit("status", stage="more_data")
             try:
                 parts, called, repeated = await tools_round(LATER_ROUND_THINKING)
             except GeminiError:
@@ -193,9 +224,11 @@ async def run_turn(llm, toolbox, question: str, history: list[dict], today,
 
     if answer is not None and not problems:
         chat = build_answer(answer, g, toolbox)
-        if data_short:  # set by code, in code's words: the model's 'missing' text is unchecked
-            chat.uncertainty.level = "high"
-            chat.uncertainty.reasons.append(DATA_SHORT_REASON)
+        if data_short:  # set by code, in code's words: the model's 'missing' is unchecked
+            cov = chat.data_coverage or DataCoverage(level="poor")
+            cov.level = "poor"
+            cov.reasons.append(DATA_SHORT_REASON)
+            chat.data_coverage = cov
         ground = Grounding(ok=True, dropped_fact_ids=g["dropped"], moved=g["moved"],
                            problems=g["fixes"], repaired=repaired,
                            repair_reasons=repair_reasons)

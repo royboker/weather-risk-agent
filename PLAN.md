@@ -175,5 +175,20 @@
 - **Sessions:** D1 migration 0002. The last 6 turns go to Gemini as text plus the places mentioned; numbers are always re-fetched.
 - **Open decisions:** see section 9 of the design doc.
 
+## Stage 5: UI. Built and deployed (22 Dec)
+- React + Vite + Tailwind in `web/`, built into `public/` and served straight from static assets (only `/api/*` runs the Python Worker). No shadcn: a few hand-built parts, IBM Plex Sans self-hosted, no map, voice or weights panel.
+- First screen: a clean chat: "Which places face the most weather hazards?", one line, six example questions (the four from the brief, investment, tornado east vs Texas) and the question box. The 30-hub table was removed: a ranking appears only as an answer.
+- The 30 hubs are sample cities we chose (the brief has no hub list). The prompt, tools and notes say "30 sample hubs"; every answer with a hub rank shows one line from code: "Ranks are among 30 sample hubs, chosen by us because the brief has no hub list." An eval check fails any answer that says "company's hubs".
+- "Uncertainty: low" became "Data coverage" (good / partial / poor), about missing data only, shown with the data. The estimate has its own "Uncertainty of this estimate" (our weights; rank ranges). "Could also mean X" is an assumption.
+- A ranking next to a named city shows the top 5 and that city (with rank numbers), not every hub. Facts table: 5 rows, then "Show all". Hazard facts largest first; zeros in a chart on one line; on a phone the source line is one line. Prompt caps the summaries at 60 and 40 words.
+- Streaming: `POST /api/chat/stream` (server-sent events). Steps first (each tool as it runs), then the facts and charts from code as soon as the tools finish, then the text only after it passes the checks. `/api/chat` is unchanged (the evals use it). Limits are checked before the stream starts, so a 429 is still a 429; the agent runs in a task kept alive with waitUntil, which also corrects the cap reservation and saves the session.
+- Charts are built by code from fact ids: one view per chart, so data and estimate never share bars. Data is solid blue; our estimate is ochre hatching with the label "Our estimate, not measured". Missing values show "no data", never a zero bar.
+- Facts table: the main rows (marked by code) that the checked text cites, up to 12; "show all" for the rest. Repeated facts and charts are dropped.
+- Phone: one column, the data before the estimate. Limits collapsed. Clear messages for the rate limit, the daily cap, the model failing, a dropped connection and no network.
+- Facts now round half up (15.475 -> 15.48), the same as the UI.
+- The tick says "Numbers in the text were checked against the figures from code" (not "every number matches": the check also allows question, settings and year numbers). A fallback answer hides its list-of-facts summary; an answer with no facts (out of scope) is plain text.
+- Tested in Chrome on the deployed site: desktop (four questions, a typed follow-up, filters, keyboard focus, no console errors) and a 390 px frame (the window resize had no effect): the investment question, the ranking, a real 429, and stubbed model, dropped-stream, network and fallback cases. Evals 11/11 twice on the new server code.
+- Build: `public/` is not in git. `sh scripts/build-ui.sh` builds it (npm ci the first time, then vite), and wrangler runs it before every dev run and deploy. Checked from a fresh clone.
+
 ## Stage 4-8 (unchanged)
 - 4 cloud (one Worker + cron), 5 UI/UX (must show the facts table from code beside the text, and a real loading state), 6 evals (pytest + agent cases), 7 bonus alerts + voice, 8 README, description, architecture doc and session export.

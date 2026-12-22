@@ -118,7 +118,7 @@ class DescribeMethod(BaseModel):
 
 
 TOOL_DESCRIPTIONS = {
-    "rank_hubs": (RankHubs, "Rank the company's 30 hubs by hazard events per year (the data) "
+    "rank_hubs": (RankHubs, "Rank the 30 sample hubs by hazard events per year (the data) "
                   "and by our severity-weighted estimate, optionally for one region or some "
                   "hazard groups."),
     "place_score": (PlaceScore, "One city (a hub or any US city): each hazard's yearly count "
@@ -158,6 +158,26 @@ class Fact(BaseModel):
     source: str
     period: str | None = None
     note: str | None = None
+    main: bool = True  # set by code: shown before "show all" in the facts table
+
+
+class ChartBar(BaseModel):
+    label: str
+    value: float | None  # None = no data: drawn as "no data", never as a zero bar
+    unit: str
+    fact_id: str
+    group: str | None = None  # e.g. the hazard, when places are compared hazard by hazard
+    rank: int | None = None   # in ranking charts: the hub's rank, so a gap (1-5, then 12) shows
+
+
+class Chart(BaseModel):
+    """A bar chart built by code from facts (same ids, same values). One view per chart:
+    data and our estimate are never drawn on the same bars or axis."""
+    id: str
+    title: str
+    view: Literal["data", "estimate"]
+    unit: str
+    bars: list[ChartBar]
 
 
 # ---------- what Gemini returns (responseJsonSchema) ----------
@@ -213,10 +233,13 @@ class EstimateSection(BaseModel):
     summary: str
     basis: str
     facts: list[Fact]
+    uncertainty: list[str] = []  # set by code: our weights are judgement, rank ranges
 
 
-class Uncertainty(BaseModel):
-    level: Literal["low", "medium", "high"]
+class DataCoverage(BaseModel):
+    """How complete the data behind this answer is (missing data, station gaps), set by code.
+    The estimate's own uncertainty (our weights) is in EstimateSection.uncertainty."""
+    level: Literal["good", "partial", "poor"]
     reasons: list[str] = []
 
 
@@ -240,7 +263,8 @@ class ChatAnswer(BaseModel):
     assumptions: list[str] = []
     limits: list[str] = []
     unknowns: list[str] = []
-    uncertainty: Uncertainty
+    data_coverage: DataCoverage | None = None  # None when no data was looked up
+    hub_note: str | None = None  # set by code on any answer with hub ranks
     follow_ups: list[str] = []
 
 
@@ -265,3 +289,5 @@ class ChatResponse(BaseModel):
     timings_ms: dict[str, int]
     model: str
     model_calls: list[dict] = []
+    facts: list[Fact] = []    # every fact made in this turn, for the facts table
+    charts: list[Chart] = []  # built by code from those facts
