@@ -17,6 +17,7 @@ from app.config import (DISASTERS_SINCE, GATE_ELEMENTS, MAX_STATION_KM, MIN_COVE
                         WEATHER_INCIDENT_TYPES, WINDOW_START)
 from app.core import noaa
 from app.core.nri import NRI_QUERY_URL
+from app.core.rows import decode_location as _decode
 from app.core.geo import (STATES, bbox, normalize_name, pick_place, query_variants, region_of,
                           slug, state_abbr)
 from app.core.sqlbatch import insert_chunks
@@ -333,13 +334,3 @@ class Loader:
         await self.db.batch(stmts)
         self._log("openfema", county_fips, url, "ok" if rows else "empty", len(rows), ms)
         return len(rows)
-
-
-def _decode(row: dict) -> dict:
-    """JSON text columns -> Python objects for API responses."""
-    out = dict(row)
-    for k in ("missing_elements", "selection", "alternatives", "timings"):
-        if isinstance(out.get(k), str):
-            out[k] = json.loads(out[k])
-    out["is_hub"] = bool(out.get("is_hub"))
-    return out

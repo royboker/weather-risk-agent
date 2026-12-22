@@ -16,9 +16,9 @@
   - South: Dallas, Houston, Miami, Atlanta, Memphis, Louisville, Nashville, Charlotte, Jacksonville, New Orleans, San Antonio
   - West: Denver, Los Angeles, Phoenix, Seattle, Salt Lake City, Las Vegas
   - Northeast: Newark, Philadelphia, Boston, Allentown
-- Q3 Window:
-  - The score uses 2016-01-01 to last_obs_date (2026 included), with rates per 365 days that have data, so the partial year doesn't skew them.
-  - "Last year" = calendar 2025. Alerts use the rolling 365 days to last_obs_date.
+- Q3 Window (corrected 22 Dec):
+  - The score uses complete years 2016-2025 only. A partial 2026 is missing most of December and biased the snow rates.
+  - Data is stored through the latest 2026 day. "Last year" = calendar 2025. Alerts use the rolling 365 days to last_obs_date.
 - Q4 Ambiguous city: pick the largest by population, state the assumption and list the alternatives. The analyst corrects with a follow-up.
 - Q5 Stations: within 50 km, at most 3 tries, real coverage of at least 90%. Otherwise keep the best and flag the gaps. With no station in range, answer FEMA-only and say why.
 - Q6 OpenFEMA: fetched per county on first load and cached in D1.
@@ -34,7 +34,7 @@
 - FastAPI on a Python Worker, D1 (about 60-80 ms/query), static assets, and gemini-3.8-flash schema output plus function calling all verified.
 - Full loop: tools + schema on every request worked 1 of 5 times (it loops). Split loop worked 5 of 5 times, about 9 s, with grounded numbers.
 
-## Stage 1: data + DB. BUILT, awaiting your review (not committed)
+## Stage 1: data + DB. DONE (commit 4dc75d1)
 1. Remove the /api/spike routes and the spike table.
 2. D1 schema (migrations): nri_county, stations, locations, daily_obs, disasters, source_log.
 3. Preload NRI for all 3,232 counties: AFREQ, EVNTS, RISKS and RISKR for HRCN, IFLD, CFLD, TRND, WNTW, ISTM, SWND, HAIL, CWAV.
@@ -93,14 +93,84 @@
   - nothing refreshes station_data / last_obs_date yet (needed by the Stage 7 alert)
   - Boise, Springfield and Atlantis are cached in prod, so use a new city for a live demo
 
-## Stage 2: deterministic scoring (pure Python, shared by agent and alerts)
-- Sub-scores 0-100: winter, hurricane, flood, storm, plus a weighted total with visible weights.
-- Normalisation: national percentile of NRI frequency across all counties (nulls excluded), plus NOAA observed signal.
-- N/A hazards are reported as n/a; they are not averaged in as zeros. Every score carries its full breakdown and coverage.
+## Stage 2: hub scoring in two views. DONE (committed 22 Dec)
+- **Change (22 Dec):** the hit-chance model is removed everywhere. Facility data is unknown; only how often each hazard happens in the area is known.
+- **Data view (main):** hazard events per year in the hub's area, a plain sum with no weights.
+  - Snow: days with >= 10 cm of snow at the hub's NOAA station, 2016-2025 (complete years only).
+  - Ice storm, hurricane, inland flood, coastal flood, tornado, hail, strong wind: FEMA NRI annualized frequency for the county.
+  - Units: ice storm and inland flood are event-days, the others events. Coastal flood is modelled by FEMA.
+  - Live check: Philadelphia 21.7, Kansas City 20.4, Dallas 20.1, Miami 8.9.
+- **Estimate view (second, labelled ours):** the same counts x one weight per hazard, compared with a heavy snow day (= 1).
+  - Weights: hurricane 4, ice storm 0.75, tornado 0.35, inland flood 0.3, coastal flood 0.2, strong wind 0.15, hail 0.1.
+  - Our judgement, not measured. Live: Philadelphia 6.27, Minneapolis 6.11, Dallas 4.22 (13th).
+- **Schema:** every result has separate `data` and `estimate` blocks, data first. Each block has its own name, unit, basis, is_estimate flag, total, rank, drivers, sensitivity and components. Weights never appear in the data block.
+- **No double counting:** FEMA winter weather, cold wave and NOAA rain/gust days are excluded.
+- **Empty is not zero, in both views:**
+  - not_applicable counts 0 and is labelled n/a
+  - any other missing value is unknown, which marks the result incomplete and keeps it out of the ranking
+  - a missing snow-threshold count raises an error
+  - equal totals share a rank
+- **Sensitivity:**
+  - data view: the snow threshold at 5 and 15 cm (its only choice)
+  - estimate view: each weight halved and doubled (the range), plus snow thresholds
+  - doubling every weight together leaves the estimate ranking unchanged (checked live)
+- **API:**
+  - `GET /api/method`: data sources first, then weights, then exclusions, limits and unknowns
+  - `GET /api/scores?region&groups&sort=data|estimate&sensitivity&components`
+  - `GET /api/scores/{id}?groups`: both views, rank among hubs in each; a non-hub gets the rank it would have if added
+- **Limits (docs, `/api/method`, answers):**
+  - data is per county, not per hub
+  - one storm can count under several hazards
+  - each hazard is measured over a different number of years (hurricane 172 Atlantic, ice storm 68, tornado, wind and hail 38, inland flood 28, snow 10; coastal flood modelled)
+  - units differ (events, event-days, station snow days)
+  - the snow threshold is our choice
+  - the weights are our judgement
+- **Unknowns for investment decisions (config, API, docs):**
+  - hub importance (volume, revenue, customers)
+  - what protection costs and how much it would reduce losses
+  - the facility itself (elevation, flood zone, building, existing protection)
+  - exposure beyond the county (routes, carriers, suppliers)
+  - severity of individual events
+- **Periods of record (fixed 22 Dec):**
+  - Where FEMA's EVNTS / AFREQ is the same in every county, that ratio is used: inland flood 28 (all 3,196 counties; Dallas 129 / 4.607), hail 38.
+  - The Dec 2025 methodology text says 26 and 37, which does not match its own data.
+  - Tornado and hurricane are modelled over an area, so the ratio varies; the methodology figures (38, 172) are kept.
+  - A test pins 28 and 38 to Dallas's EVNTS / AFREQ.
+- **Investment shortlist (Option B, approved 22 Dec):**
+  - The data leads: the 5 hubs with the most events per year (ties at the cut kept). Live: Philadelphia, Kansas City, Dallas, Newark, Chicago.
+  - A separate "worth a look" line, labelled as from our estimate: hubs outside the shortlist that the estimate ranks in its own top 5 and at least 3 places above their data rank. Live: Minneapolis (2 vs 6), Boston (3 vs 13).
+  - Each hub carries reasons (top counts with source, estimate rank and range, data flags), and the response ends with the unknowns.
+  - `GET /api/shortlist?region&groups&n`
+- **Checks:** 43 pytest tests pass; live equals offline for all 30 hubs; no old term appears in any live response.
+- **Write-up:** `docs/stage2-scoring.md` (generated from the live API).
+- **Consequence for Stage 7 alerts:**
+  - The score is frozen: complete years 2016-2025 plus static FEMA data cannot change until 2027, so diffing score snapshots would never fire.
+  - The alert will use the rolling 365 days to last_obs_date instead (the Q3 answer): heavy-snow days and other NOAA counts against the hub's 2016-2025 baseline, snapshotted after each data refresh.
 
 ## Stage 3: agent + API
-- Tools: resolve/load city, rank hubs, compare, weather stat, explain score, disasters. Gemini passes the city text; code resolves it.
-- Split loop plus guard; answer schema with metrics cited, sources, assumptions and uncertainty. Sessions are kept in D1 for follow-ups.
+- **Tools:**
+  - resolve/load city
+  - rank hubs (both views)
+  - compare
+  - weather stat
+  - explain score
+  - disasters
+  - investment shortlist
+  - Gemini passes the city text; code resolves it.
+- **Loop:** split loop plus guard. Sessions are kept in D1 for follow-ups.
+- **Answer schema:** `data` and `estimate` are separate required fields.
+  - `data`: figures, each with its source and period.
+  - `estimate`: figures, `is_estimate: true` and the basis.
+  - Also `limits`, `unknowns` and `uncertainty`.
+- **Answer order, every time:**
+  1. The data first, with its source.
+  2. The estimate, clearly called an estimate, with what it is based on (our weights per hazard compared with a heavy snow day).
+  3. The relevant limits.
+- **Investment shortlist:** built in Stage 2 (Option B). The agent's tool calls `/api/shortlist` logic and always says the "worth a look" line comes from our estimate.
+- **Detailed design:** `docs/stage3-agent-design.md` (tools, answer schema, system prompt), waiting for review before any code.
+- **Premise checks:**
+  - "Why is Dallas high?": high on counts (3rd: hail, flood days, wind), mid-table on the estimate (13th).
+  - Miami is the reverse: 26th on counts, 18th on the estimate because of hurricanes.
 
 ## Stage 4-8 (unchanged)
 - 4 cloud (one Worker + cron), 5 UI/UX, 6 evals (pytest + agent cases), 7 bonus alerts + voice, 8 README, description, architecture doc and session export.

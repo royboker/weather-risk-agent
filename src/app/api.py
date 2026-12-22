@@ -1,4 +1,5 @@
-"""HTTP API. Stage 1: data endpoints only (the agent's /api/chat arrives in Stage 3)."""
+"""HTTP API. Data (Stage 1) and deterministic scores (Stage 2); the agent's /api/chat arrives
+in Stage 3."""
 
 import hmac
 import traceback
@@ -7,6 +8,8 @@ from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 
+from app.core import scoring
+from app.services import scores
 from app.services.d1 import D1
 from app.services.loader import DataUnavailable, Loader, LocationNotFound, _decode
 
@@ -67,6 +70,53 @@ async def station_daily(request: Request, station_id: str, start: str = "2025-01
         "WHERE station_id = ? AND date BETWEEN ? AND ? ORDER BY date LIMIT ?",
         station_id, start, end, min(limit, 4000))
     return {"station_id": station_id, "start": start, "end": end, "rows": rows}
+
+
+# ---------- scores (Stage 2) ----------
+
+@app.get("/api/method")
+async def method():
+    """The scoring method: data sources first, then the estimate weights (labelled as ours),
+    the excluded hazards, the limits and what the data cannot tell."""
+    return scoring.method()
+
+
+@app.get("/api/scores")
+async def hub_scores(request: Request, region: str | None = None, groups: str | None = None,
+                     sort: str = "data", sensitivity: bool = True, components: bool = False):
+    """Hubs in both views, kept in separate fields: data (hazard events per year, published
+    counts) and estimate (our severity weights). sort: data or estimate. groups: winter,
+    hurricane, flood, storm, comma-separated, or all."""
+    try:
+        return await scores.rank_hubs(_db(request), region, groups, sort, sensitivity,
+                                      components)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+
+
+@app.get("/api/shortlist")
+async def investment_shortlist(request: Request, region: str | None = None,
+                               groups: str | None = None, n: int = 5):
+    """Hubs to look at first: led by the data view, with a separate 'worth a look' line from
+    our estimate, and what the data cannot tell."""
+    if not 1 <= n <= 15:
+        raise HTTPException(400, "n must be between 1 and 15")
+    try:
+        return await scores.shortlist(_db(request), region, groups, n)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+
+
+@app.get("/api/scores/{loc_id}")
+async def location_score(request: Request, loc_id: str, groups: str | None = None):
+    """One place in both views: components, drivers and rank among the hubs in each."""
+    try:
+        out = await scores.score_location(_db(request), loc_id, groups)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    if out is None:
+        raise HTTPException(404, f"unknown location '{loc_id}'")
+    return out
 
 
 # ---------- admin (token) ----------
