@@ -1,9 +1,11 @@
 # Weather Risk Agent: plan v1 (we decide stage by stage)
 
+> **Working log.** Written as we went: each section records what was planned, decided or measured at that point, and later sections record what changed. For the system as built, read README.md and ARCHITECTURE.md.
+
 ## Decisions
 1. Cloud: your Cloudflare account, Workers Paid. Deploy with wrangler.
 2. Runtime: Python Worker + FastAPI, D1 binding, Gemini over REST. The fallback is Cloudflare Containers.
-3. DB: Cloudflare D1 (SQLite). UI: React + Vite + Tailwind/shadcn, served by the same Worker.
+3. DB: Cloudflare D1 (SQLite). UI: React + Vite + Tailwind, served by the same Worker (shadcn was planned but not used; see Stage 5).
 4. Model: gemini-3.8-flash. The agent loop is split: tools first, then one schema-only final request, plus a guard.
 5. NEW: any US city can be asked about. Code picks the county and NOAA station, never Gemini.
 6. NEW: FEMA NRI is preloaded for all 3,232 counties. NOAA is loaded per city, either ahead of time or at question time, and cached in D1.
@@ -18,7 +20,7 @@
   - Northeast: Newark, Philadelphia, Boston, Allentown
 - Q3 Window (corrected 22 Dec):
   - The score uses complete years 2016-2025 only. A partial 2026 is missing most of December and biased the snow rates.
-  - Data is stored through the latest 2026 day. "Last year" = calendar 2025. Alerts use the rolling 365 days to last_obs_date.
+  - Data is stored through the latest 2026 day. "Last year" = calendar 2025. Alerts were to use the rolling 365 days to last_obs_date (not built).
 - Q4 Ambiguous city: pick the largest by population, state the assumption and list the alternatives. The analyst corrects with a follow-up.
 - Q5 Stations: within 50 km, at most 3 tries, real coverage of at least 90%. Otherwise keep the best and flag the gaps. With no station in range, answer FEMA-only and say why.
 - Q6 OpenFEMA: fetched per county on first load and cached in D1.
@@ -159,13 +161,13 @@
 - **Built (22 Dec):** agent/models.py, facts.py, grounding.py, prompt.py, gemini.py, tools.py, loop.py, limits.py, sessions.py; core/areas.py, compare.py, weather.py; `POST /api/chat`, `GET /api/chat/{session_id}`, admin `POST /api/admin/limiter-check`. 68 tests pass.
 - **Live checks (deployed):** Denver 2025 26/364 = 7.1%; Miami vs Houston 6.55 vs 9.09 with differences and ratios; Dallas data #3 (hail, inland flood, strong wind), estimate #13 (8-14); Midwest winter Minneapolis, Detroit, Milwaukee; tornado eastern US 0.228 vs Texas 0.525 (20.4% vs 40.8%, 806 and 254 counties); shortlist + worth a look; a follow-up ("the second one") resolved from the session; out of scope declined; a new city (Tampa) loaded end to end. All grounded without fallback.
 - **Speed:** thinking budgets (final 1,024 tokens, later tool rounds 256) took typical answers from 30-57 s to 15-20 s; "low" thinking level is not a cap.
-- **Flow:** `POST /api/chat` -> tools phase (no schema) -> guard (6 rounds, repeated call) -> final request with the `AgentAnswer` schema and no tools -> code checks -> one repair -> code-built fallback.
+- **Flow:** `POST /api/chat` -> tools phase (no schema) -> guard (at first 6 rounds, now at most 3 tool rounds; a repeated call closes the tools) -> final request with the `AgentAnswer` schema and no tools -> code checks -> one repair -> code-built fallback.
 - **Pydantic everywhere:**
   - tool inputs, from which the Gemini declarations are generated and against which the arguments are validated
   - the answer Gemini returns (`AgentAnswer`)
   - the API (`ChatRequest`, `ChatResponse`, `ChatAnswer`)
   - nested schemas checked against gemini-3.8-flash in the scratchpad (22 Dec): they work
-- **8 tools:**
+- **8 tools** at first (11 after the review fixes below added weather_by_year, hubs_weather and unscored_hazards):
   - rank_hubs, place_score, compare_places, weather_stat
   - area_hazard (new: states and regions; the average county and the highest counties, never totals; chance = 1 - e^(-frequency) only when asked; snow only per city)
   - investment_shortlist, disaster_history, describe_method
@@ -173,7 +175,7 @@
 - **Facts:** every number is a code-made fact with an id, view (data or estimate), source and period. Gemini cites ids, code fills the values and checks every number in the text, and an estimate fact can never sit in the data block.
 - **Answer:** `data` (required, first) and `estimate` (null when it does not apply), plus code-added sources, basis, limits, unknowns and uncertainty.
 - **Sessions:** D1 migration 0002. The last 6 turns go to Gemini as text plus the places mentioned; numbers are always re-fetched.
-- **Open decisions:** see section 9 of the design doc.
+- **Decisions:** all answered on 22 Dec; see section 9 of the design doc.
 
 ## Stage 5: UI. Built and deployed (22 Dec)
 - React + Vite + Tailwind in `web/`, built into `public/` and served straight from static assets (only `/api/*` runs the Python Worker). No shadcn: a few hand-built parts, IBM Plex Sans self-hosted, no map, voice or weights panel.
@@ -195,7 +197,7 @@
 
 ## Review fixes (22 Dec)
 - One hazard ranks every hub by that hazard alone ("highest tornado frequency" -> Houston 1.61, Chicago 1.04); before, the agent picked from the storm-group ranking. No estimate chart for one hazard: one weight can't reorder the hubs.
-- Heat waves and wildfires: stored from FEMA (HWAV, WFIR) but not in the score: heat rarely closes a hub, and wildfire is a yearly burn chance, not a count. A limit says so on every hub answer; asked about, the agent shows FEMA's numbers marked "not in the score" (Dallas: 19.11 heat wave event-days a year).
+- Heat waves and wildfires: stored from FEMA (HWAV, WFIR) but not in the score: in our judgement heat rarely closes a hub, and wildfire is a yearly burn chance, not a count. A limit says so on every hub answer; asked about, the agent shows FEMA's numbers marked "not in the score" (Dallas: 19.11 heat wave event-days a year).
 - Trends: a year-by-year tool (2016-2025) with a chart of every year, the averages of the two halves and the change; incomplete years are shown but left out of the averages; a limit says ten years is short and that FEMA has no yearly values.
 - Rank the hubs by one weather measure in one year, and total snowfall in cm (2024: Denver 146.3 cm).
 - Gulf Coast and East Coast use coastal counties only: FEMA coastal flooding at least once a year, with Florida split between its coasts. The answer says so. Most coastal counties are at 1.6 or more and inland ones near 0.01; a few tidal-river counties sit near the cut (Brevard FL 1.05 in, Lake FL 0.98 out), so the cut is our judgement.
@@ -212,10 +214,14 @@
 - 131 offline tests.
 
 ## Live test fixes (22 Dec, night)
-- NOAA outage: on 22 Dec NOAA timed out (HTTP 524 after 125 s) on one station for six cities, and the loader saved the next-best station for good. Bozeman got a station with snow on 35% of days (0 heavy snow days a year) instead of USC00241044 (99%, 8.4 a year). Now each NOAA download is cut off at 35 s (125 of 133 answered within 28 s), a quick server error is tried once more, and if NOAA still doesn't answer for a station that could be chosen, nothing is saved: the answer says so and the next question tries again. Reloaded Bozeman, Toledo, Baltimore, Laredo, Bakersfield and Anaheim (1-13 s each); five now use the station that had failed, and Anaheim keeps Santa Ana (none of its three stations reports snow on half the days).
+- NOAA outage: on 22 Dec NOAA timed out (HTTP 524 after 125 s) on one station for six cities, and the loader saved the next-best station for good. Bozeman got a station with snow on 35% of days (0 heavy snow days a year) instead of USC00241044 (99%, 8.46 a year over the days it reported). Now each NOAA download is cut off at 35 s (125 of 133 answered within 28 s), a quick server error is tried once more, and if NOAA still doesn't answer for a station that could be chosen, nothing is saved: the answer says so and the next question tries again. Reloaded Bozeman, Toledo, Baltimore, Laredo, Bakersfield and Anaheim (1-13 s each); five now use the station that had failed, and Anaheim keeps Santa Ana (none of its three stations reports snow on half the days).
 - A name typed without a state that matches only a small place, when a big loaded city has almost the same name, gets "Did you mean Houston, TX?" ("huston" had loaded Huston, ID).
 - Disasters: each event gives its start and each declaration with its own date (Ida in New York began 1 Sep 2021: emergency declared 2 Sep, major disaster 5 Sep); the prompt says a start is not a declaration.
 - 138 offline tests; evals add a misspelt city, a declaration date and Bozeman's snow.
 
-## Stage 4-8 (unchanged)
-- 4 cloud (one Worker + cron), 5 UI/UX (must show the facts table from code beside the text, and a real loading state), 6 evals (pytest + agent cases), 7 bonus alerts + voice, 8 README, description, architecture doc and session export.
+## Stage 4-8: where they ended
+- 4 cloud: done. One Worker serves the API and the UI, with D1. The scheduled() handler is a stub and no cron trigger is set.
+- 5 UI/UX: done (above).
+- 6 evals: done. 138 offline tests and 21 agent cases (`evals/run_evals.py`), 21/21 on the live site.
+- 7 bonus alerts and voice: not built.
+- 8 docs: README.md, ARCHITECTURE.md and DESCRIPTION.md are written. The session export is still to do.

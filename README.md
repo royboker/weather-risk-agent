@@ -17,7 +17,7 @@ More detail: [ARCHITECTURE.md](ARCHITECTURE.md) (how it works), [DESCRIPTION.md]
 - One hazard ("Which hub has the highest tornado frequency?"), a trend ("Did the risk in Chicago go up in the last 10 years?"), one year ("Which hub had the most snow in 2024?"), coasts ("Gulf Coast vs East Coast"), and where to look first for investment.
 - Any US city, state or region, and follow-up questions ("and Houston?").
 
-Out of scope: forecasts, places outside the US, and non-weather risks. Heat waves and wildfires are not in the score (heat rarely closes a hub); asked about, the agent shows FEMA's numbers and says so.
+Out of scope: forecasts, places outside the US, and non-weather risks. Heat waves and wildfires are not in the score: that heat rarely closes a hub is our judgement, and FEMA's wildfire figure is a burn chance, not a count. Asked about, the agent shows FEMA's numbers and says so.
 
 ## The 30 sample hubs
 
@@ -72,10 +72,13 @@ uv run python pipeline/preload_cities.py --url http://localhost:8787   # optiona
 ## Tests and evals
 
 ```sh
-uv run pytest                        # 138 tests, offline: no keys or network needed
-uv run python evals/run_evals.py     # 21 agent cases against the live site
-uv run python evals/run_evals.py --base http://localhost:8787
+uv run pytest                                                   # 138 tests, offline: no keys or network needed
+uv run python evals/run_evals.py --base http://localhost:8787   # 21 agent cases against your local site
 ```
+
+**Reviewers: run the evals locally, with your own keys.** Put your own Gemini key and admin token in `.dev.vars`, load the data and start the site (see "Run it locally" and "Load the data from scratch"), then run the command above. Without `--base`, the runner calls the live site, which needs our admin token, and that isn't shared. Our last run on the live site is in `evals/results/noaa_outage_fixes.json` (21/21).
+
+Two cases depend on the date and on new data: Denver's "last year" is checked against 2025 (26 of 364 days), so it fails from 1 January 2027, and New York's last disaster changes if a newer one is declared.
 
 The evals ask real questions and check the answers: the tools used and their arguments, key numbers against the data, the charts, units, length, data first, the sample-hubs note, limits, and out-of-scope handling. They read `ADMIN_TOKEN` from `.dev.vars` to get past the site password and the per-address rate limit. Results are saved in `evals/results/`.
 

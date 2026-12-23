@@ -1,7 +1,7 @@
 # Stage 2: hub scoring in two views
 
 All numbers come from the deployed `/api/scores`, `/api/shortlist` and `/api/method` endpoints
-(30 hubs, window 2016-01-01..2025-12-31). The config is `src/app/core/assumptions.py` and the code is
+(30 hubs, window 2016-01-01..2025-12-31). On 23 Dec the all-hubs table (section 6) was checked against the live site again: every rank, total and range still matches. The config is `src/app/core/assumptions.py` and the code is
 `src/app/core/scoring.py`.
 
 Every answer shows the **data view first, with its source**, then the **estimate**, labelled as ours.
@@ -36,6 +36,8 @@ Not counted, so no hazard is counted twice:
 - `WNTW`: FEMA winter weather: replaced by NOAA heavy-snow days at the hub
 - `CWAV`: FEMA cold wave: a temperature condition, not an event that stops operations
 - `NOAA PRCP/WSF5`: NOAA heavy-rain and gust days: FEMA flood and wind already count them
+- `HWAV`: FEMA heat wave: in our judgement heat rarely closes a hub (shown when asked, not scored; added after Stage 2)
+- `WFIR`: FEMA wildfire: a yearly burn chance, not a count of events (shown when asked, not scored; added after Stage 2)
 
 ## 2. Estimate view: severity-weighted estimate (our estimate)
 
@@ -186,6 +188,7 @@ SWND x2          ['Philadelphia', 'Newark', 'Minneapolis', 'Allentown', 'Detroit
 - The 10 cm heavy-snow threshold and replacing FEMA winter weather with NOAA snow are our choices; the threshold is tested at 5 and 15 cm.
 - The estimate view's weights are our judgement, not measured.
 - Partial-snow hubs (Miami, Jacksonville, New Orleans, Phoenix) are flagged. Their snow rate uses only the days that have a value.
+- Heat waves and wildfires are not in the score (added after Stage 2): in our judgement heat rarely closes a hub, and FEMA's wildfire figure is a yearly burn chance, not a count of events.
 
 ## 10. What the data cannot tell an analyst deciding where to invest
 

@@ -1,4 +1,4 @@
-# Stage 3 design: the agent (approved 22 Dec, being built)
+# Stage 3 design: the agent (approved and built 22 Dec)
 
 The agent answers analysts' questions about weather exposure at the 30 hubs, at any US city, and in states or regions.
 
@@ -6,9 +6,11 @@ The agent answers analysts' questions about weather exposure at the 30 hubs, at 
 - **Code's job.** Code resolves places, computes every number, labels data and estimate, and checks the answer.
 - **Pydantic.** Defines the tool inputs, the answer Gemini returns, and the API.
 
+**Status (23 Dec).** Built and deployed. Sections 1-9 are the design, updated to match the code. Sections 10-13 are build notes, in the order the changes were made.
+
 ## 1. Flow of one question
 
-1. **Request.** `POST /api/chat {message, session_id?}` is validated with Pydantic (`ChatRequest`).
+1. **Request.** `POST /api/chat {message, session_id?}` is validated with Pydantic (`ChatRequest`). The UI uses `POST /api/chat/stream`: the same flow, sent as server-sent events (the steps, then the facts and charts from code, then the checked text).
    - **Limits come first,** because the URL is public:
      - a per-IP rate limit (Workers Rate Limiting binding, 6 questions per 60 s)
      - a global daily cap on Gemini calls (D1 counter `usage_daily`, `DAILY_GEMINI_CAP` = 1,500 calls; one question uses 2-8)
@@ -16,7 +18,7 @@ The agent answers analysts' questions about weather exposure at the 30 hubs, at 
      - "Too many questions from this address: the limit is 6 a minute. Please wait about a minute."
      - "The agent has reached today's limit of 1,500 model calls; it resets at 00:00 UTC. The data endpoints still work."
    - The cap is checked before each question and counted on every Gemini call, so a question already running may finish a few calls past it.
-2. **Tools phase.** Gemini gets the system prompt, a short session history and the 8 tool declarations, with no response schema.
+2. **Tools phase.** Gemini gets the system prompt, a short session history and the 11 tool declarations, with no response schema.
    - Each tool call is validated with that tool's Pydantic model.
    - A bad argument goes back to Gemini as a tool error, so it can fix the call.
    - A valid call runs deterministic code (the Stage 1-2 services) and returns compact results plus numbered **facts**.
@@ -35,7 +37,7 @@ The agent answers analysts' questions about weather exposure at the 30 hubs, at 
 6. **Repair.** If validation or the number check fails, Gemini gets one repair request with the errors listed. If that fails too, code builds a fallback answer from the facts (`grounding.fallback = true`). An answer with numbers that come from no tool is never presented as checked.
 7. **Store.** The turn is saved in D1 for follow-ups. The response is `ChatResponse`.
 
-**Checked in the scratchpad (22 Dec), not yet in project code.** Pydantic-generated nested schemas (`$defs`, `$ref`, `anyOf`, enums, max lengths) work with gemini-3.8-flash, both as `parametersJsonSchema` and as `responseJsonSchema`:
+**Checked in the scratchpad first (22 Dec), now used in the project.** Pydantic-generated nested schemas (`$defs`, `$ref`, `anyOf`, enums, max lengths) work with gemini-3.8-flash, both as `parametersJsonSchema` and as `responseJsonSchema`:
 - On "What percentage of days in Denver last year had snowfall?" the model called `weather_stat` with place {city: "Denver"}, metric `snowfall_days`, period `last_year` (2.6 s).
 - The arguments validated with Pydantic.
 - The final answer validated and cited the fact ids (9.5 s), with `estimate` set to null.
@@ -52,7 +54,8 @@ AreaRegion = Literal["northeast", "midwest", "south", "west",         # Census r
                      "new_england", "middle_atlantic", "east_north_central",
                      "west_north_central", "south_atlantic", "east_south_central",
                      "west_south_central", "mountain", "pacific",     # Census divisions
-                     "eastern_us", "gulf_coast", "contiguous_us"]     # named groups, below
+                     "eastern_us", "gulf_coast", "east_coast",        # named groups, below
+                     "contiguous_us"]
 AreaHazard = Literal["tornado", "hurricane", "inland_flood", "coastal_flood", "hail",
                      "strong_wind", "ice_storm", "heavy_snow"]
 
@@ -62,20 +65,24 @@ class Place(BaseModel):
 ```
 
 Every place-taking tool resolves the place in code, the same way as Stage 1:
-- **New city.** It is loaded at question time (about 8 s; 42 s worst case seen).
+- **New city.** It is loaded at question time: a few seconds when its station is already loaded, usually under 15 s when it isn't. Each NOAA download is cut off at 35 s. If NOAA doesn't answer for a station that could be chosen, nothing is saved, the tool says so, and the next question tries again.
 - **Ambiguous name.** The largest place with that name is picked, and the tool returns that choice as an assumption, with the alternatives.
+- **Likely typo.** A name without a state that matches only a small place, when a much bigger loaded city has almost the same name, gets a question instead ("huston": "Did you mean Houston, TX?"). A name that matches nothing gets "Did you mean ...?" from the places already loaded.
 - **Not found.** The tool returns an error, never a guess.
 
 | # | Tool | Input (Pydantic) | What code does and returns |
 |---|---|---|---|
-| 1 | `rank_hubs` | `region: HubRegion \| None`, `hazard_groups: list[HazardGroup]` (empty = all), `sort: "data" \| "estimate"`, `limit: 1-30 = 10` | Hub table from `/api/scores`. For each hub: data rank, events/yr and top 3 counts; estimate rank, weighted total and range. Compact, with no components. |
+| 1 | `rank_hubs` | `region: HubRegion \| None`, `hazard_groups: list[HazardGroup]` (empty = all), `sort: "data" \| "estimate"`, `hazard: AreaHazard \| None`, `limit: 1-30 = 10` | Hub table from `/api/scores`. For each hub: data rank, events/yr and top 3 counts; estimate rank, weighted total and range. Compact, with no components. With `hazard`, every hub is ranked by that one hazard alone (no estimate chart: one weight can't reorder the hubs). |
 | 2 | `place_score` | `place: Place`, `hazard_groups`, `with_chance: bool = False` | One place in both views. Every hazard's yearly count with source, period and status; ranks among hubs in each view (a non-hub gets the rank it would have if added, labelled not a hub); chance per hazard if asked. |
 | 3 | `compare_places` | `places: list[Place]` (2-4), `hazard_groups`, `with_chance` | `place_score` for each place, side by side, plus **difference and ratio facts** for every pair (see 2.3). |
 | 4 | `weather_stat` | `place: Place`, `metric` (table below), `period: "last_year" \| "year_to_date" \| "calendar_year" \| "date_range" \| "scoring_window" = "last_year"`, `year: int \| None`, `start_date / end_date: date \| None` | NOAA station counts. Code turns the period into dates ("last year" = 2025). Returns count, days with a value, days in the period, missing days, share = count / days with a value, the definition, and the station. |
-| 5 | `area_hazard` **(new)** | `areas: list[AreaSpec]` (1-4, each either `states: list[StateCode]` or `region: AreaRegion`), `hazards: list[AreaHazard]` (1+), `with_chance: bool = False`, `top_n: 1-10 = 5` | FEMA county data for a state or region. Per area and hazard: states included, counties, counties with data, average county, median, average per state, highest counties, and chance if asked. Never totals. With 2+ areas it adds **difference and ratio facts** of the average county (see 2.3). |
+| 5 | `area_hazard` | `areas: list[AreaSpec]` (1-4, each either `states: list[StateCode]` or `region: AreaRegion`), `hazards: list[AreaHazard]` (1+), `with_chance: bool = False`, `top_n: 1-10 = 5` | FEMA county data for a state or region. Per area and hazard: states included, counties, counties with data, average county, median, average per state, highest counties, and chance if asked. Never totals. With 2+ areas it adds **difference and ratio facts** of the average county (see 2.3). |
 | 6 | `investment_shortlist` | `region: HubRegion \| None`, `hazard_groups`, `n: 1-10 = 5` | `/api/shortlist`: the shortlist led by the data, a separate "worth a look" line from our estimate, and the unknowns. |
-| 7 | `disaster_history` | `place: Place`, `since_year: 1953-2026 = 2000` | OpenFEMA weather disaster declarations for the county (cached per county): count by type, and the latest 5 with dates and titles. |
-| 8 | `describe_method` | `topic: "overview" \| "sources" \| "weights" \| "limits" \| "unknowns" = "overview"` | `/api/method` text for "how is this scored?" questions. |
+| 7 | `disaster_history` | `place: Place`, `since_year: 2000-2026 = 2000` | OpenFEMA weather disaster declarations for the county (cached per county): count by type, and the latest 10 events, one row per storm. Each gives when it began and every declaration with its own date (an emergency and a major disaster are often declared on different days). |
+| 8 | `weather_by_year` | `place: Place`, `metrics: list[WeatherMetric]` (1-3), `start_year: 2016-2025 = 2016`, `end_year` | One measure at the station, year by year, with the averages of the two halves and the change. Incomplete years are shown but left out of the averages. For trend questions. |
+| 9 | `hubs_weather` | `metric: WeatherMetric`, `year: 2016-2026`, `region: HubRegion \| None`, `limit: 1-30 = 10` | The 30 hubs ranked by one measure in one year at their stations (e.g. total snowfall in 2024). A current year is counted to where most hubs' records end. |
+| 10 | `unscored_hazards` | `place: Place` | FEMA heat wave and wildfire figures for the county, each marked "not in the score". |
+| 11 | `describe_method` | `topic: "overview" \| "sources" \| "weights" \| "limits" \| "unknowns" = "overview"` | `/api/method` text for "how is this scored?" questions. |
 
 ### 2.1 `weather_stat` metrics
 
@@ -84,6 +91,7 @@ The definitions are fixed in code. The model chooses only the name.
 | Metric | Definition at the station | Note |
 |---|---|---|
 | `snowfall_days` | snowfall > 0 | "Days with snowfall". Denver 2025: **26 of 364 days with a report = 7.1%**, 1 day with no report. This is the acceptance case. |
+| `total_snowfall` | sum of snowfall | In cm. Denver 2024: 146.3 cm. |
 | `heavy_snow_days` | snowfall >= 10 cm | Our threshold, the one the score uses. Denver 2025: 2. |
 | `precipitation_days` | precipitation > 0 | |
 | `heavy_rain_days` | precipitation >= 25.4 mm (1 in) | Threshold is our choice; the answer says so. |
@@ -111,7 +119,7 @@ The definitions are fixed in code. The model chooses only the name.
 - **Named groups:**
   - Census regions and divisions as defined by the Census Bureau.
   - `eastern_us` = Northeast + South Atlantic: CT, ME, MA, NH, RI, VT, NJ, NY, PA, DE, DC, FL, GA, MD, NC, SC, VA, WV (806 counties).
-  - `gulf_coast` = TX, LA, MS, AL, FL.
+  - `gulf_coast` (TX, LA, MS, AL, FL) and `east_coast` (the Atlantic states, Maine to Florida): coastal counties only, those with FEMA coastal flooding at least once a year, with Florida split between its coasts. The cut is our judgement, and the answer says so.
   - `contiguous_us` = the 48 states + DC.
 
 Checked against the D1 county data (FEMA NRI Dec 2025), tornado:
@@ -154,6 +162,7 @@ class Fact(BaseModel):
     source: str                               # "FEMA National Risk Index (Dec 2025), Dallas County"
     period: str | None                        # "38 years", "2025-01-01..2025-12-31"
     note: str | None = None                   # coverage, "assumes independent events", ...
+    main: bool = True                         # set by code: shown before "show all" in the facts table
 ```
 
 - **Counts** are `view="data"`.
@@ -197,8 +206,10 @@ class EstimateBlock(BaseModel):
     fact_ids: list[str]
 
 class AgentAnswer(BaseModel):
+    needs_more_data: bool = False             # True only if the tool results can't answer the question
+    missing: str | None = Field(None, max_length=300)  # only with needs_more_data: what to look up
     answer_type: AnswerType
-    headline: str = Field(max_length=300, description="One or two sentences, led by the data")
+    headline: str = Field(max_length=400, description="One or two sentences, led by the data")
     premise_check: str | None = Field(None, description="Only when the question assumes "
                                       "something the data does not show")
     data: DataBlock                           # always first
@@ -221,17 +232,20 @@ class EstimateSection(BaseModel):
     summary: str
     basis: str                                # from config (ESTIMATE_VIEW.basis), never from the model
     facts: list[Fact]                         # all view == "estimate"
+    uncertainty: list[str] = []               # set by code: our weights are judgement, rank ranges
 
-class Uncertainty(BaseModel):
-    level: Literal["low", "medium", "high"]   # computed by code from flags
-    reasons: list[str]                        # e.g. "Miami snow data covers 80% of days"
+class DataCoverage(BaseModel):
+    level: Literal["good", "partial", "poor"]  # missing data only, computed by code
+    reasons: list[str] = []                   # e.g. "Miami snow data covers 80% of days"
 
 class Grounding(BaseModel):
     ok: bool
     unmatched_numbers: list[str] = []
     dropped_fact_ids: list[str] = []
     moved: list[str] = []
+    problems: list[str] = []
     repaired: bool = False
+    repair_reasons: list[str] = []            # why the first answer was sent back
     fallback: bool = False
 
 class ChatAnswer(BaseModel):
@@ -243,7 +257,8 @@ class ChatAnswer(BaseModel):
     assumptions: list[str]                    # the model's, plus code's (e.g. "Springfield = Springfield, MO, the largest")
     limits: list[str]                         # code picks from config by the tools used
     unknowns: list[str]                       # code adds for ranking, shortlist and investment answers
-    uncertainty: Uncertainty
+    data_coverage: DataCoverage | None        # None when no data was looked up
+    hub_note: str | None                      # code: "Ranks are among 30 sample hubs ..."
     follow_ups: list[str]
 
 class ToolTrace(BaseModel):
@@ -264,9 +279,28 @@ class ChatResponse(BaseModel):
     tools: list[ToolTrace]
     timings_ms: dict[str, int]
     model: str
+    model_calls: list[dict] = []
+    facts: list[Fact] = []                    # every fact made this turn, for the facts table
+    charts: list[Chart] = []                  # built by code from those facts
+
+class ChartBar(BaseModel):
+    label: str
+    value: float | None                       # None = "no data", never a zero bar
+    unit: str
+    fact_id: str
+    group: str | None = None                  # e.g. the hazard, when places are compared hazard by hazard
+    rank: int | None = None                   # the hub's rank in ranking charts
+
+class Chart(BaseModel):                      # one view per chart: data and estimate never share bars
+    id: str
+    title: str
+    view: Literal["data", "estimate"]
+    unit: str
+    bars: list[ChartBar]
+    series: bool = False                      # years in order: every bar drawn, zeros included
 ```
 
-- **Uncertainty**, computed by code. *Changed in Stage 5: this is now `data_coverage` (good / partial / poor) for missing data only; the estimate carries its own `uncertainty` lines (our weights, rank ranges), and "could also mean" moved to the assumptions.* Before:
+- **Data coverage**, computed by code (Stage 5; it replaced one `uncertainty` level): good / partial / poor, for missing data only. The estimate carries its own `uncertainty` lines (our weights, rank ranges), and "could also mean" is an assumption. The original design, for the record:
   - **high:** an incomplete result, or coverage under 50% in a cited fact
   - **medium:** a low-coverage flag, a partial year, or an estimate range wider than 5 ranks
   - **low:** otherwise
@@ -379,11 +413,13 @@ The final-phase user turn is: "Write the final answer now in the JSON schema, us
 
 ## 7. API (all Pydantic)
 
-- `POST /api/chat`: `ChatRequest` in, `ChatResponse` out.
+- `POST /api/chat`: `ChatRequest` in, `ChatResponse` out (the evals use it).
+- `POST /api/chat/stream`: the same, as server-sent events (the UI uses it). Limits are checked before the stream starts, so a 429 is still a 429.
 - `GET /api/chat/{session_id}`: the stored turns (`list[ChatAnswer]` with questions).
-- **Proposed:** the Stage 2 endpoints (`/api/scores`, `/api/scores/{id}`, `/api/shortlist`, `/api/method`) get Pydantic response models too, built from the same view models. FastAPI's `/docs` then shows the data and estimate blocks as separate types.
+- `POST /api/login`, `POST /api/logout`, `GET /api/session`: the site password (added after Stage 5).
+- **Not built:** Pydantic response models for the Stage 2 endpoints (`/api/scores`, `/api/scores/{id}`, `/api/shortlist`, `/api/method`). They return the same data and estimate blocks as plain JSON.
 - **Errors:**
-  - Gemini 429 or 5xx: one retry with backoff, then `502 {"error": "model unavailable"}`.
+  - Gemini 429, 5xx, a failed fetch or a reply that isn't JSON: one retry, then `503 {"error": "model_unavailable"}` with a plain message.
   - Place not found: a tool error, so the model can ask the user.
   - Message over 2,000 characters: 422.
 
@@ -399,8 +435,9 @@ These become eval cases in Stage 6.
 | Why is the Dallas hub's weather disruption risk high? | `place_score(Dallas)` | **Premise check:** high on counts, 3rd of 30 at 20.1 events/yr (hail 8.9, the most of any hub; inland flood 4.6 event-days; strong wind 4.4), but 13th in our estimate (range 8-14) because hail and wind are weighted low. No heavy snow. |
 | How likely is a tornado in the eastern US compared to Texas? | `area_hazard(areas=[{region:"eastern_us"}, {states:["TX"]}], hazards=["tornado"], with_chance=true)` | **Data:** average county 0.23 tornadoes/yr in the eastern US (806 counties, 18 states listed) vs 0.53 in Texas (254). **Chance** (computed, independent events): 20% vs 41% a year for a county like that. **Highest counties:** Polk FL 2.02, Harris TX 1.61. **Spread:** Florida 0.63, Northeast 0.17. No estimate. |
 
-## 9. Open decisions
+## 9. Decisions (all answered 22 Dec)
 
+Asked:
 1. **"Worth a look" cut.** The current rule is the estimate's top 5 and at least 3 places above the data rank, which gives Minneapolis and Boston. It leaves out Detroit (estimate 6 vs data 10), Milwaukee (9 vs 20) and Denver (10 vs 15). Use the estimate's top 10 to include them.
 2. **Weather thresholds** in 2.1: heavy rain 25.4 mm, heat 35 °C, gusts 20.1 m/s. These are proposed defaults.
 3. **The name `eastern_us`.** It means Northeast + South Atlantic, which is your 806 counties.
@@ -534,3 +571,13 @@ A review of the six commits found 14 problems. All are fixed, each with a test i
 - A second review then tightened four of the fixes: the contrast phrases, the day-first dates, the high uncertainty after a "no more tools" repair, and FEMA deciding "no county" because Census fails on Workers.
 - Run 3 (`evals/results/after_review_fixes_final.json`): 11/11, 23 calls, median 17.9 s (Gemini 16.9 s, our code 0.9 s). Miami vs Houston needed one repair for the unit check, and the repaired text is correct. Only fallbacks are logged, so it is not known whether the first draft was a real unit error.
 - The time is Gemini's: the final call takes 10–25 s at this hour.
+
+## 13. Later changes (22 Dec, evening and night)
+
+Each is described in PLAN.md ("Review fixes", "Code review fixes", "Live test fixes") and has tests.
+- **New tools:** `weather_by_year` (trends), `hubs_weather` (hubs by one measure in one year) and `unscored_hazards` (heat waves and wildfires, shown but not in the score), so 11 in all. `rank_hubs` takes one `hazard`.
+- **Places:** Gulf Coast and East Coast use coastal counties only; "Washington" is Washington, DC; the 100 largest cities are loaded ahead of time; a likely typo gets "Did you mean ...?".
+- **NOAA outages save nothing:** a 35 s cut-off per download, one retry for a quick server error, and nothing saved if a station that could be chosen didn't answer.
+- **Disasters:** each event gives its start and each declaration with its own date; the prompt says a start is not a declaration.
+- **Answers and charts:** without a named city, each view charts its own top hubs; the model's assumptions are dropped only when they repeat code's place choice.
+- **Evals:** 21 cases, 21/21 on the live site (`evals/results/noaa_outage_fixes.json`). 138 offline tests.
