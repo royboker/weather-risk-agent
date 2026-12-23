@@ -72,7 +72,7 @@ uv run python pipeline/preload_cities.py --url http://localhost:8787   # optiona
 ## Tests and evals
 
 ```sh
-uv run pytest                                                   # 138 tests, offline: no keys or network needed
+uv run pytest                                                   # 142 tests, offline: no keys or network needed
 uv run python evals/run_evals.py --base http://localhost:8787   # 21 agent cases against your local site
 ```
 

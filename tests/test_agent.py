@@ -418,7 +418,7 @@ def test_fact_periods_are_short_and_name_no_hub():
 def test_method_text_numbers_may_be_quoted():
     tb = Toolbox(db=None, today=TODAY, loader_factory=None)
     asyncio.run(tb.run("describe_method", {"topic": "limits"}))
-    assert 49.0 in tb.allowed_numbers  # "any 49 km grid cell" in the limits text
+    assert 49.0 in tb.allowed_numbers  # "49 km grid cells" in the limits text
     g = grounding.check(answer("Ice storms count any 49 km grid cell touching the county.", []),
                         tb.facts.facts, "q", tb.allowed_numbers)
     assert g["unmatched"] == []

@@ -91,6 +91,26 @@ HAZARDS: tuple[Hazard, ...] = (
            "restrictions and short power cuts."),
 )
 
+# How FEMA turns storm reports into a county figure (NRI Technical Documentation, Dec 2025,
+# sections 11.3, 18.3 and 19.5). Shown in the method answer; the figures themselves are FEMA's.
+FEMA_COUNTING = {
+    "HAIL": "Not a count of reports inside the county. FEMA spreads each hail report over 80 km, "
+            "counts the spread reports in 49 km grid cells, scales the counts down so the "
+            "national total matches the real number of hail events, and gives the county the "
+            "area-weighted average of the cells it overlaps. So it includes hail that fell near "
+            "the county, not only in it.",
+    "SWND": "Not a count of reports inside the county. FEMA spreads each strong wind report over "
+            "80 km, counts the spread reports in 49 km grid cells, scales the counts down so the "
+            "national total matches the real number of wind events, and gives the county the "
+            "area-weighted average of the cells it overlaps. So it includes wind events near the "
+            "county, not only in it.",
+    "TRND": "Not a count of tornadoes inside the county. FEMA spreads each tornado path over "
+            "80 km, counts the paths in 49 km grid cells for three EF-scale groups, scales each "
+            "group down so the national total matches the real number of tornadoes, turns that "
+            "into a rate per km², and multiplies it by the county's area. So a larger county "
+            "gets a higher figure.",
+}
+
 BY_HAZARD = {h.hazard: h for h in HAZARDS}
 GROUPS = {g: tuple(h.hazard for h in HAZARDS if h.group == g)
           for g in ("winter", "hurricane", "flood", "storm")}
@@ -106,9 +126,13 @@ EXCLUDED = {
 }
 
 LIMITS = (
-    "The data is per county, not per hub: FEMA counts events anywhere in the hub's county "
-    "(ice storm: any 49 km grid cell touching it), so large counties such as Maricopa collect "
-    "more events. Snow is measured at one station near the hub.",
+    "The data is per county, not per hub, and FEMA's figures are not plain counts of events "
+    "inside the county. For hail, strong wind and tornado, FEMA spreads each report or path over "
+    "80 km, counts them in 49 km grid cells, and scales the counts down so the national total "
+    "matches the real number of events. A county gets the average of the cells it overlaps; for "
+    "tornado that is a rate per km² times the county's area, so a large county such as "
+    "Maricopa gets more. Ice storm uses the same 49 km cells, and inland flood counts event-days "
+    "anywhere in the county. Snow is measured at one station near the hub.",
     "One storm can count under several hazards: a hurricane may also appear as coastal flood, "
     "inland flood and strong wind, so totals overstate distinct storms.",
     "Each hazard is measured over a different number of years: hurricane 172 (Atlantic), ice "

@@ -35,7 +35,7 @@ src/app/services/        D1 access, loading a new place, scores
 web/                     React + Vite + Tailwind UI (built into public/, not in git)
 pipeline/                one-off loaders: FEMA NRI, NOAA stations, the 30 sample hubs, the 100 largest cities
 db/migrations/           D1 schema
-tests/                   138 offline tests
+tests/                   142 offline tests
 evals/                   21 agent cases, the runner, saved results
 docs/                    stage design notes (scoring, agent design)
 ```
@@ -69,7 +69,7 @@ A question takes 2 Gemini calls and usually 6–15 seconds; a rewrite adds about
 
 - **Code computes, the model explains.** The language model can't add numbers or invent figures that reach the user unchecked. Cost: the agent can only answer what its tools cover, and it says so for anything else.
 - **The data first, our estimate second and labelled.** The main ranking counts hazard events a year, with no weights. The severity-weighted estimate uses our own judgement, so it is shown separately, hatched, with the label "Our estimate, not measured" and a range for each rank. Cost: two numbers to read instead of one.
-- **FEMA's per-county frequencies plus NOAA snow at the station.** FEMA gives comparable yearly event counts for every county. NOAA gives real heavy-snow days (10 cm or more, our threshold) at the hub. Cost: a county value is not the facility itself, and FEMA counts events, not their size or duration.
+- **FEMA's per-county frequencies plus NOAA snow at the station.** FEMA gives comparable yearly frequencies for every county. For hail, strong wind and tornado these are not counts of reports inside the county: FEMA spreads each report or path over 80 km, counts them in 49 km grid cells, and scales the counts down so the national total matches the real number of events (NRI Technical Documentation, Dec 2025). NOAA gives real heavy-snow days (10 cm or more, our threshold) at the hub. Cost: a county value is not the facility itself; for storms it includes reports near the county, not only in it; and FEMA counts events, not their size or duration.
 - **The number check matches values, not meaning.** It proves every number came from a fact. It does not prove the number is attached to the right city, which is why the facts table from code sits next to the text.
 - **Streaming (server-sent events).** The steps, then the table and charts, arrive before the text, which waits for the checks. Cost: a long-lived request on the Worker, kept alive with `waitUntil`.
 - **Places load on demand.** Any US city works, not just the hubs. Cost: the first question about a new city is slower, so the 100 largest are preloaded.
@@ -82,6 +82,7 @@ A question takes 2 Gemini calls and usually 6–15 seconds; a rewrite adds about
 ## Limits
 
 - Hazard frequency is not loss: the data counts events, not their damage, and knows nothing about the facility, its importance, or its protection.
+- FEMA's hail, strong wind and tornado figures are spread and scaled grid counts, not reports inside the county. A county gets the average of the 49 km cells it overlaps; for tornado that is a rate per km² times the county's area, so a large county gets more.
 - FEMA's periods of record differ by hazard, and FEMA gives long-run averages only, so a trend can use only the NOAA station years (2016–2025, a short record). Snow comes from one station, and some stations have gaps, which shows as partial or poor data coverage.
 - The estimate's weights are our judgement. Ranks can move when a weight is halved or doubled, so each one is shown as a range.
 - There are no forecasts and no alerts yet.

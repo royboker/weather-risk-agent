@@ -86,8 +86,9 @@ CHANCE_NOTE = ("Chance of at least one event in a year in a county with this yea
 AREA_LIMITS = (
     "Areas are compared by their average county: every county counts the same, whatever its "
     "size, and the highest counties are shown because the average hides differences.",
-    "FEMA counts events anywhere in each county, and each hazard is measured over a different "
-    "number of years.",
+    "FEMA's county figures are not plain counts inside the county: hail, strong wind and "
+    "tornado reports are spread over 80 km, counted in 49 km grid cells and scaled down to the "
+    "national total, and each hazard is measured over a different number of years.",
 )
 
 

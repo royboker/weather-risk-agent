@@ -7,7 +7,7 @@ A chat agent that tells logistics analysts which US places face the most weather
 - **Code computes, the model explains.** Gemini picks from 11 tools and answers in a fixed JSON schema. Code builds the facts table and charts and checks every number; a failed answer is rewritten once, then replaced by the figures alone.
 - **Public data:** FEMA's National Risk Index (hazard frequencies per county), NOAA daily station records and OpenFEMA disaster declarations.
 - **Two views.** The data counts hazard events a year, unweighted. "Our estimate", labelled as ours, weights each by how disruptive it is, with a range on each rank.
-- **Built with Claude:** planned in a separate chat, then coded stage by stage in Claude Code (full session included). 138 offline tests and 21 agent evals pass.
+- **Built with Claude:** planned in a separate chat, then coded stage by stage in Claude Code (full session included). 142 offline tests and 21 agent evals pass.
 
 ## Assumptions
 
@@ -19,7 +19,7 @@ A chat agent that tells logistics analysts which US places face the most weather
 
 ## Limits
 
-- Frequency is not loss: the data counts events per county, not damage per site, and one storm can count under several hazards. Ten years is short for a trend.
+- Frequency is not loss, and FEMA's storm figures are not counts inside the county: it spreads hail, wind and tornado reports over 80 km and scales them. One storm can count under several hazards. Ten years is short for a trend.
 
 ## What I would do next
 

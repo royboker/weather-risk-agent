@@ -15,8 +15,8 @@ Empty is not zero:
   - incomplete results are never ranked against complete ones
 """
 
-from app.core.assumptions import (BY_HAZARD, DATA_VIEW, ESTIMATE_VIEW, EXCLUDED, GROUPS,
-                                  HAZARDS, HEAVY_SNOW_MM, LIMITS, LOW_COVERAGE, SCORE_END,
+from app.core.assumptions import (BY_HAZARD, DATA_VIEW, ESTIMATE_VIEW, EXCLUDED, FEMA_COUNTING,
+                                  GROUPS, HAZARDS, HEAVY_SNOW_MM, LIMITS, LOW_COVERAGE, SCORE_END,
                                   SCORE_START, SHORTLIST_SIZE, SNOW_THRESHOLDS_MM, UNKNOWNS,
                                   WORTH_A_LOOK_MIN_GAP, Hazard)
 
@@ -200,7 +200,9 @@ def method() -> dict:
         "data": {**DATA_VIEW, "formula": "sum of yearly counts over hazards, no weights",
                  "hazards": [{"hazard": h.hazard, "name": h.name, "group": h.group,
                               "source": h.source, "unit": h.unit, "record": h.record,
-                              "record_years": h.record_years}
+                              "record_years": h.record_years,
+                              **({"how_fema_counts": FEMA_COUNTING[h.hazard]}
+                                 if h.hazard in FEMA_COUNTING else {})}
                              for h in HAZARDS]},
         "estimate": {**ESTIMATE_VIEW, "formula": "sum over hazards of yearly count x weight",
                      "weights": [{"hazard": h.hazard, "name": h.name, "weight": h.weight,

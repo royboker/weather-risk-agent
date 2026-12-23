@@ -21,9 +21,16 @@ The two views are separate fields in every response (`data`, `estimate`).
 | Hurricane | FEMA National Risk Index | events/yr, county | 172 years Atlantic basin, 74 Pacific (FEMA methodology text; EVNTS/AFREQ varies by county) |
 | Inland flood | FEMA National Risk Index | event-days/yr, anywhere in the county | 28 years (FEMA EVNTS/AFREQ, the same in every county) |
 | Coastal flood | FEMA National Risk Index | events/yr, county (modelled by FEMA) | modelled, no period of record |
-| Tornado | FEMA National Risk Index | events/yr, county | 38 years (FEMA methodology text; EVNTS/AFREQ varies by county, Dallas about 79) |
-| Hail | FEMA National Risk Index | events/yr, county | 38 years (FEMA EVNTS/AFREQ) |
-| Strong wind | FEMA National Risk Index | events/yr, county | 38 years (FEMA methodology; EVNTS/AFREQ agrees) |
+| Tornado | FEMA National Risk Index | events/yr, county (spread and scaled by FEMA, below) | 38 years (FEMA methodology text; EVNTS/AFREQ varies by county, Dallas about 79) |
+| Hail | FEMA National Risk Index | events/yr, county (spread and scaled by FEMA, below) | 38 years (FEMA EVNTS/AFREQ) |
+| Strong wind | FEMA National Risk Index | events/yr, county (spread and scaled by FEMA, below) | 38 years (FEMA methodology; EVNTS/AFREQ agrees) |
+
+**How FEMA counts hail, strong wind and tornado** (NRI Technical Documentation, Dec 2025, sections 11.3, 18.3 and 19.5). These are not counts of reports inside the county:
+- FEMA spreads each report (hail, wind) or path (tornado) over 80 km and counts the spread reports in a grid of 49 km cells.
+- That overcounts, so FEMA scales the counts down until the national total matches the real number of events (for tornado, separately for three EF-scale groups).
+- Hail and strong wind: the county gets the area-weighted average of the cells it overlaps, so its figure includes events near the county, not only in it.
+- Tornado: the scaled count becomes a rate per km², multiplied by the county's area, so a larger county gets a higher figure.
+- Ice storm uses the same 49 km cells (event-days); inland flood counts event-days anywhere in the county.
 
 **Periods of record.** Where FEMA's own EVNTS / AFREQ is the same in every county, we use that ratio:
 - Inland flood: 28 years in all 3,196 counties (Dallas: 129 / 4.607).
@@ -181,7 +188,7 @@ SWND x2          ['Philadelphia', 'Newark', 'Minneapolis', 'Allentown', 'Detroit
 
 ## 9. Limits (stated in answers)
 
-- The data is per county, not per hub: FEMA counts events anywhere in the hub's county (ice storm: any 49 km grid cell touching it), so large counties such as Maricopa collect more events. Snow is measured at one station near the hub.
+- The data is per county, not per hub, and FEMA's figures are not plain counts of events inside the county. For hail, strong wind and tornado, FEMA spreads each report or path over 80 km, counts them in 49 km grid cells, and scales the counts down so the national total matches the real number of events. A county gets the average of the cells it overlaps; for tornado that is a rate per km² times the county's area, so a large county such as Maricopa gets more. Ice storm uses the same 49 km cells, and inland flood counts event-days anywhere in the county. Snow is measured at one station near the hub. *(Corrected 23 Dec; before, this said FEMA counts events anywhere in the county.)*
 - One storm can count under several hazards: a hurricane may also appear as coastal flood, inland flood and strong wind, so totals overstate distinct storms.
 - Each hazard is measured over a different number of years: hurricane 172 (Atlantic), ice storm 68, tornado, strong wind and hail 38, inland flood 28, snow 10; coastal flood is modelled by FEMA rather than counted.
 - The units differ: ice storm and inland flood are event-days, the other FEMA hazards are events, snow is days at one station. The data view counts occurrences, not their size.

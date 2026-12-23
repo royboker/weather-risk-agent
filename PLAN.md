@@ -219,9 +219,12 @@
 - Disasters: each event gives its start and each declaration with its own date (Ida in New York began 1 Sep 2021: emergency declared 2 Sep, major disaster 5 Sep); the prompt says a start is not a declaration.
 - 138 offline tests; evals add a misspelt city, a declaration date and Bozeman's snow.
 
+## Method fix (23 Dec)
+- FEMA's hail, strong wind and tornado figures are not counts of reports inside the county (NRI Technical Documentation, Dec 2025, sections 11.3, 18.3, 19.5): each report or path is spread over 80 km, counted in 49 km grid cells and scaled down so the national total matches the real number of events. A county gets the area-weighted average of its cells; tornado is a rate per km² times the county's area. The first limit and the area limit said FEMA counts events anywhere in the county; they now say this, and the method answer gives it per hazard. No figure changed. 142 offline tests.
+
 ## Stage 4-8: where they ended
 - 4 cloud: done. One Worker serves the API and the UI, with D1. The scheduled() handler is a stub and no cron trigger is set.
 - 5 UI/UX: done (above).
-- 6 evals: done. 138 offline tests and 21 agent cases (`evals/run_evals.py`), 21/21 on the live site.
+- 6 evals: done. 142 offline tests and 21 agent cases (`evals/run_evals.py`), 21/21 on the live site.
 - 7 bonus alerts and voice: not built.
 - 8 docs: README.md, ARCHITECTURE.md and DESCRIPTION.md are written. The session export is still to do.

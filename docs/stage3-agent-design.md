@@ -400,7 +400,7 @@ Set estimate to null when it does not apply, for example for a weather statistic
 history or a state or region question. Suggest up to three short follow_ups.
 ```
 
-The final-phase user turn is: "Write the final answer now in the JSON schema, using only the tool results above."
+The final-phase user turn is: "Write the final answer now in the JSON schema, using only the tool results above. If they cannot answer the question and another tool call would, set needs_more_data and say in missing what is needed." After the last tool round it ends instead: "No more tools are available: answer with what you have, say what is missing, and set needs_more_data to false."
 
 ## 6. Sessions and follow-ups
 
@@ -581,3 +581,4 @@ Each is described in PLAN.md ("Review fixes", "Code review fixes", "Live test fi
 - **Disasters:** each event gives its start and each declaration with its own date; the prompt says a start is not a declaration.
 - **Answers and charts:** without a named city, each view charts its own top hubs; the model's assumptions are dropped only when they repeat code's place choice.
 - **Evals:** 21 cases, 21/21 on the live site (`evals/results/noaa_outage_fixes.json`). 138 offline tests.
+- **Method answer (23 Dec):** `describe_method` now says how FEMA counts hail, strong wind and tornado (each report spread over 80 km, counted in 49 km grid cells, scaled down to the national total; tornado multiplied by county area), and the first limit no longer says FEMA counts events inside the county. No figure changed. 142 offline tests.
